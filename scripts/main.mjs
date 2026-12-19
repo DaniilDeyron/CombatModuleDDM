@@ -31,7 +31,6 @@ function knownDamageTypes(activity){
 }
 function spellDamageType(activity){const p=activity?.damage?.parts?.[0];return [...(p?.types??[])][0]??"other";}
 function formatTier(t){return TIERS[t]??"Без ранения";}
-function signed(n){return (n>0?"+":"")+n;}
 function aimTurn(actor){
   const combat=game.combat;
   if(!combat?.started||!actor)return null;
@@ -49,7 +48,7 @@ Hooks.once("init",()=>{
 Hooks.once("ready",()=>{
   if(game.system.id!=="dnd5e")return;
   game.modules.get(ID).api={open:safe(openDashboard),editAnatomy:safe(editAnatomy),openWounds:safe(openWounds),area:safe(areaDialog),score,profiles:PROFILES};
-  console.info(ID,"0.3.0 ready · dnd5e",game.system.version);
+  console.info(ID,"0.3.1 ready · dnd5e",game.system.version);
 });
 Hooks.on("getSceneControlButtons",controls=>{
   if(game.system.id!=="dnd5e")return;
@@ -146,34 +145,23 @@ Hooks.on("createChatMessage",(message,options,userId)=>{
     return damageQueue;
   }
 });
-/** The native attack roll message is the immutable source for each review, even if another attack is rolled. */
+/** No public chat decoration or announcements. Keep the existing native-card fallback for the GM only. */
 Hooks.on("renderChatMessageHTML",(message,html)=>{
-  if(!html?.querySelector||html.querySelector(".ddm-chat-attack"))return;
-  if(game.user.isGM&&rollType(message)==="damage"){
+  if(!game.user.isGM||!html?.querySelector||html.querySelector(".ddm-chat-attack"))return;
+  let label, action;
+  if(rollType(message)==="damage"){
     const linked=attackForDamage(message,game.messages);
-    if(linked){
-      const review=message.getFlag(ID,"review")??linked.getFlag(ID,"review");
-      const root=node('<div class="ddm-chat-title"><i class="fa-solid fa-heart-pulse"></i> Ранение</div>'+ (review?'<div class="ddm-small">'+E(review.label??"Обработано")+'</div>':'<button type="button"><i class="fa-solid fa-check"></i> Рассмотреть ранение</button>'),'ddm ddm-chat-attack');
-      const button=root.querySelector("button");if(button)button.onclick=safe(()=>reviewDamage(message,linked));
-      (html.querySelector(".message-content")??html).append(root);
-    }
-    return;
+    if(!linked||message.getFlag(ID,"review")||linked.getFlag(ID,"review"))return;
+    label="Рассмотреть ранение";
+    action=()=>reviewDamage(message,linked);
+  }else{
+    const attack=message.getFlag(ID,"attack"), resolved=message.getFlag(ID,"review");
+    if(!attack||!message.rolls?.[0]||(resolved&&!resolved.noWound))return;
+    label="Ручной расчёт ранения";
+    action=()=>reviewAttack(message,attack);
   }
-  const attack=message.getFlag(ID,"attack");
-  if(!attack)return;
-  const root=node('<div class="ddm-chat-title"><i class="fa-solid fa-crosshairs"></i> '+E(attack.partName)+' <b>'+signed(attack.modifier)+'</b></div><div class="ddm-small">'+E(attack.targetName)+' · '+E(INTENTS[attack.intent]??INTENTS.any)+(attack.aim?" · бонусное действие":"")+'</div>','ddm ddm-chat-attack');
-  const resolved=message.getFlag(ID,"review");
-  if(resolved)root.append(node(E(resolved.label??"Обработано"),"ddm-small"));
-  if(game.user.isGM&&(!resolved||resolved.noWound)){
-    const roll=message.rolls?.[0];
-    if(roll){
-      const miss=roll.isFumble||(!roll.isCritical&&Number(roll.total)<attack.ac);
-      if(miss)root.append(node("Промах по сохранённому КД. Ранение не рассчитано.","ddm-small"));
-      const button=node('<button type="button"><i class="fa-solid fa-heart-pulse"></i> Ручной расчёт ранения</button>');
-      button.querySelector("button").onclick=safe(()=>reviewAttack(message,attack));
-      root.append(button);
-    }
-  }
+  const root=node('<button type="button"><i class="fa-solid fa-heart-pulse"></i> '+E(label)+'</button>','ddm ddm-chat-attack');
+  root.querySelector("button").onclick=safe(action);
   (html.querySelector(".message-content")??html).append(root);
 });
 function existingData(actor,part){return partWound(actor,part.id)?.getFlag(ID,"wound");}
@@ -194,7 +182,7 @@ async function applyWound(actor,part,wound,sourceId=""){
   const recovery=old?.toObject();
   if(old)await old.delete();
   try{
-    await actor.createEmbeddedDocuments("ActiveEffect",[{name:part.name+" — "+wound.name,img:"icons/svg/blood.svg",description:"<p>"+E(wound.immediate)+"</p><p>"+E(wound.persistent)+"</p>",changes:allowedChanges(actor,wound.changes),disabled:false,flags:{[ID]:{wound:data}}}]);
+    await actor.createEmbeddedDocuments("ActiveEffect",[{name:part.name+" — "+wound.name,img:"icons/svg/blood.svg",description:"",changes:allowedChanges(actor,wound.changes),disabled:false,flags:{[ID]:{wound:data}}}]);
   }catch(err){if(old)await actor.createEmbeddedDocuments("ActiveEffect",[recovery]).catch(console.error);throw err;}
   return true;
 }
@@ -224,9 +212,8 @@ async function reviewDamage(message,attackMessage){
       await attackMessage.setFlag(ID,"review",review);await message.setFlag(ID,"review",review);
       return;
     }
-    const targetDoc=await fromUuid(attack.targetUuid);
     const label=await chooseWound(actor,profile,part,estimate.type,attack.intent,result,attackMessage.uuid,{
-      damage:estimate,targetName:attack.targetName,sources:[attackMessage,message],hidden:!!targetDoc?.hidden
+      damage:estimate,targetName:attack.targetName
     });
     if(label){const review={label,damageMessageId:message.id};await attackMessage.setFlag(ID,"review",review);await message.setFlag(ID,"review",review);}
   }finally{busy.delete(attackMessage.id);}
@@ -247,7 +234,7 @@ async function reviewAttack(message,attack){
     if(!v||typeof v!=="object")return;
     if(panel.querySelector("[data-damage]").value.trim()===""||v.damage<0||v.maxHP<=0){ui.notifications.warn("Укажите нанесённый урон и максимальные ОЗ.");return;}
     const result=score(v,rules());
-    const reviewed=await chooseWound(actor,profile,part,v.type,v.intent,result,message.uuid,{targetName:attack.targetName,sources:[message],hidden:!!(await fromUuid(attack.targetUuid))?.hidden});
+    const reviewed=await chooseWound(actor,profile,part,v.type,v.intent,result,message.uuid,{targetName:attack.targetName});
     if(reviewed)await message.setFlag(ID,"review",{label:reviewed});
   }finally{busy.delete(message.id);}
 }
@@ -269,11 +256,7 @@ async function chooseWound(actor,profile,part,type,intent,result,sourceId="",con
   if(!w||typeof w!=="object")return null;
   const applied=await applyWound(actor,part,w,sourceId);
   if(!applied)return "Ранение не изменилось";
-  const restricted=context.hidden||actor.token?.hidden||context.sources?.some(m=>m.blind||(m.whisper?.length??0)>0);
-  const announcement={speaker:ChatMessage.getSpeaker({actor}),content:'<div class="ddm ddm-chat-attack ddm-notice-wound"><strong>'+E(context.targetName??actor.name)+' получает «'+E(w.name)+'» — '+E(w.immediate)+'</strong><span class="ddm-wound-tier tier-'+w.tier+'">'+E(formatTier(w.tier))+' ранение · '+E(part.name)+'</span><p><b>До лечения:</b> '+E(w.persistent)+'</p></div>'};
-  if(restricted)announcement.whisper=game.users.filter(u=>u.isGM).map(u=>u.id);
-  await ChatMessage.create(announcement);
-  return w.name+" · "+formatTier(w.tier);
+  return "Ранение применено";
 }
 async function openDashboard(){
   const actor=selectedActor(), target=currentTarget();
@@ -405,7 +388,7 @@ async function openWounds(actor){
   }
   function render(){
     const records=wounds(actor);
-    list.innerHTML=records.length?records.map(effect=>{const w=effect.getFlag(ID,"wound");return '<article class="ddm-wound"><header><b>'+E(w.partName)+' — '+E(w.name)+'</b><span class="ddm-wound-tier tier-'+w.tier+'">'+E(formatTier(w.tier))+'</span></header><p>'+E(w.immediate)+'</p><p>'+E(w.persistent)+'</p><small>'+(w.stabilized?"Стабилизировано · ":"")+'Лечение '+w.progress+'/'+w.days+' дн. · Медицина Сл '+w.medicine+'</small><div class="ddm-progress"><span style="width:'+Math.min(100,w.progress/Math.max(1,w.days)*100)+'%"></span></div>'+(game.user.isGM?'<div class="ddm-inline"><button type="button" data-action="stabilize" data-id="'+E(effect.id)+'" '+(w.stabilized?"disabled":"")+'>Стабилизировать</button><button type="button" data-action="day" data-id="'+E(effect.id)+'">День лечения</button>'+(w.tier===1?'<button type="button" data-action="heal" data-id="'+E(effect.id)+'">Магия</button>':'')+'<button type="button" data-action="remove" data-id="'+E(effect.id)+'" title="Ручное снятие"><i class="fa-solid fa-trash"></i></button></div>':'')+'</article>';}).join(""):"<p>Активных ранений нет.</p>";
+    list.innerHTML=records.length?records.map(effect=>{const w=effect.getFlag(ID,"wound");return '<article class="ddm-wound"><header><b>'+E(w.partName)+' — '+E(w.name)+'</b><span class="ddm-wound-tier tier-'+w.tier+'">'+E(formatTier(w.tier))+'</span></header><small>'+(w.stabilized?"Стабилизировано · ":"")+'Лечение '+w.progress+'/'+w.days+' дн. · Медицина Сл '+w.medicine+'</small><div class="ddm-progress"><span style="width:'+Math.min(100,w.progress/Math.max(1,w.days)*100)+'%"></span></div>'+(game.user.isGM?'<div class="ddm-inline"><button type="button" data-action="stabilize" data-id="'+E(effect.id)+'" '+(w.stabilized?"disabled":"")+'>Стабилизировать</button><button type="button" data-action="day" data-id="'+E(effect.id)+'">День лечения</button>'+(w.tier===1?'<button type="button" data-action="heal" data-id="'+E(effect.id)+'">Магия</button>':'')+'<button type="button" data-action="remove" data-id="'+E(effect.id)+'" title="Ручное снятие"><i class="fa-solid fa-trash"></i></button></div>':'')+'</article>';}).join(""):"<p>Активных ранений нет.</p>";
     for(const b of list.querySelectorAll("[data-action]"))b.onclick=safe(async()=>{if(!checkedGM())return; const effect=actor.effects.get(b.dataset.id),w=effect?.getFlag(ID,"wound");if(!w)return;
       if(b.dataset.action==="remove"||b.dataset.action==="heal"){await effect.delete();}
       else if(b.dataset.action==="stabilize"){await effect.setFlag(ID,"wound",{...w,stabilized:true});}

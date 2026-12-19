@@ -57,7 +57,7 @@ test("native attack config integration: zones, aim, normal, native bonus, metada
   await app._onRender({},{});assert.equal(document.querySelectorAll(".ddm-attack").length,1);
 });
 
-test("damage message auto-calculates and GM confirms exactly one public injury",async()=>{
+test("damage auto-calculates and GM confirms exactly one named effect without chat or description",async()=>{
   const flags=(object)=>({getFlag(ns,k){return k.split(".").reduce((a,p)=>a?.[p],object[ns]);},async setFlag(ns,k,v){(object[ns]??={})[k]=v;}});
   const attack={id:"atk",uuid:"ChatMessage.atk",rolls:[{total:26,isCritical:false,isFumble:false}],...flags({dnd5e:{roll:{type:"attack"},activity:{uuid:"Item.sword.Activity.atk"}},combatmoduleddm:{attack:{targetUuid:"Scene.x.Token.y",targetName:"Дракон",partId:"left-wing",intent:"mobility",damageType:"slashing",ac:16}}})};
   const origin={id:"usage",getAssociatedRolls:()=>[attack],...flags({dnd5e:{}})};
@@ -72,7 +72,7 @@ test("damage message auto-calculates and GM confirms exactly one public injury",
   actor.system.attributes.movement={fly:50};
   actor.effects=[];
   actor.calculateDamage=(entries)=>Object.assign(entries.map(x=>({...x,value:x.value/2})),{amount:15});
-  actor.createEmbeddedDocuments=async(type,items)=>{for(const item of items)actor.effects.push({getFlag:(ns,k)=>item.flags[ns][k]});return actor.effects;};
+  actor.createEmbeddedDocuments=async(type,items)=>{for(const item of items)actor.effects.push({...item,getFlag:(ns,k)=>item.flags[ns][k]});return actor.effects;};
   globalThis.fromUuid=async()=>({actor,hidden:false});
   const notices=[];
   globalThis.ui={notifications:{warn:()=>{},error:e=>{throw Error(e);},info:()=>{}}};
@@ -81,13 +81,23 @@ test("damage message auto-calculates and GM confirms exactly one public injury",
     assert.ok(info.content.textContent.includes("после сопротивлений: 15"));
     return info.buttons.find(b=>b.action==="apply").callback();
   }}}}};
+  const render=hooks.get("renderChatMessageHTML");
+  const chat=()=>{const el=document.createElement("div");el.innerHTML='<div class="message-content">Native roll</div>';return el;};
+  game.user.isGM=false;
+  for(const message of [attack,damage]){const el=chat();render(message,el);assert.equal(el.textContent,"Native roll");}
+  game.user.isGM=true;
+  const manual=chat();render(attack,manual);assert.ok(manual.textContent.includes("Ручной расчёт ранения"));
+  const pending=chat();render(damage,pending);assert.ok(pending.textContent.includes("Рассмотреть ранение"));
   await hooks.get("createChatMessage")(damage,{},"player");
   assert.equal(actor.effects.length,1);
   assert.equal(actor.effects[0].getFlag("combatmoduleddm","wound").tier,2);
-  assert.ok(notices[0].content.includes("Дракон получает «Порванное крыло»"));
-  assert.equal(notices[0].whisper,undefined);
+  assert.equal(actor.effects[0].name,"Левое крыло — Порванное крыло");
+  assert.equal(actor.effects[0].description,"");
+  assert.deepEqual(actor.effects[0].changes,[{key:"system.attributes.movement.fly",mode:2,value:"-15",priority:20}]);
+  assert.equal(notices.length,0);
+  for(const message of [attack,damage]){const el=chat();render(message,el);assert.equal(el.textContent,"Native roll");}
   assert.ok(attack.getFlag("combatmoduleddm","review"));
   await hooks.get("createChatMessage")(damage,{},"player");
   assert.equal(actor.effects.length,1);
-  assert.equal(notices.length,1);
+  assert.equal(notices.length,0);
 });
