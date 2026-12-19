@@ -1,8 +1,10 @@
 import {profileFor,creatureType,PROFILES,TYPE_NAMES,GROUPS,MATERIALS,visibleParts,weighted} from "./anatomy.mjs";
 import {DEFAULTS,TIERS,INTENTS,DAMAGE_TYPES,LIBRARY,libraryWith,eligible,score,propose} from "./rules.mjs";
-import {E,node,options,dialog,anatomySvg,attackPanel} from "./ui.mjs";
+import {E,node,options,dialog,anatomySvg,attackPanel,groupedOptions} from "./ui.mjs";
+import {attackForDamage,linkedAttack,originFromConfig,estimateDamage,hitFromRoll,rollType} from "./damage.mjs";
 const ID="combatmoduleddm";
 const stateByConfig=new WeakMap(), seen=new WeakSet(), busy=new Set();
+let damageQueue=Promise.resolve();
 const setting=key=>game.settings.get(ID,key);
 function rules(){return {...DEFAULTS,...setting("rules")};}
 function customWounds(){return setting("customWounds")?.entries??[];}
@@ -42,7 +44,7 @@ Hooks.once("init",()=>{
 Hooks.once("ready",()=>{
   if(game.system.id!=="dnd5e")return;
   game.modules.get(ID).api={open:safe(openDashboard),editAnatomy:safe(editAnatomy),openWounds:safe(openWounds),area:safe(areaDialog),score,profiles:PROFILES};
-  console.info(ID,"0.1.0 ready · dnd5e",game.system.version);
+  console.info(ID,"0.2.0 ready · dnd5e",game.system.version);
 });
 Hooks.on("getSceneControlButtons",controls=>{
   if(game.system.id!=="dnd5e")return;
@@ -107,24 +109,62 @@ Hooks.on("dnd5e.postAttackRollConfiguration",(rolls,config,dialogConfig,message)
   const data={targetUuid:uuidOf(c.target),targetName:c.target.name,partId:part.id,partName:part.name,intent:c.state.intent,aim:c.state.aim,modifier:-Number(part.penalty)+(c.state.aim?c.rule.aim:0),ac:Number.isFinite(Number(config.target))?Number(config.target):acOf(c.target.actor),damageType:spellDamageType(c.activity),sourceName:c.activity.item?.name??"Атака",attackerUuid:c.attacker?.uuid,turnKey:c.turnKey};
   message.data??={};message.data.flags??={};message.data.flags[ID]={attack:data};
 });
+/** At configuration time the native originating card and latest attack are known exactly. */
+Hooks.on("dnd5e.postDamageRollConfiguration",(rolls,config,dialogConfig,message)=>{
+  if(!rules().enabled||!rolls?.length)return;
+  const origin=originFromConfig(config,message,game.messages);
+  const attack=linkedAttack(origin,config.subject?.uuid);
+  // Persist an explicit negative association too: a normal attack must never
+  // accidentally fall back to a prior called shot on the same usage card.
+  message.data??={};message.data.flags??={};
+  message.data.flags[ID]={...(message.data.flags[ID]??{}),damageLink:{attackId:attack?.id??null,checked:!!origin}};
+});
+function primaryGM(){
+  if(!game.user.isGM)return false;
+  const active=game.users?.activeGM??[...(game.users??[])].filter(u=>u.isGM&&u.active).sort((a,b)=>a.id.localeCompare(b.id))[0];
+  return !active||active.id===game.user.id;
+}
 Hooks.on("createChatMessage",(message,options,userId)=>{
   const data=message.getFlag(ID,"attack");
-  if(userId!==game.user.id||!data?.aim||!data.turnKey||!data.attackerUuid)return;
-  safe(async()=>{const actor=await getActor(data.attackerUuid);if(actor?.isOwner)await actor.setFlag(ID,"aimTurn",data.turnKey);})();
+  if(userId===game.user.id&&data?.aim&&data.turnKey&&data.attackerUuid){
+    safe(async()=>{const actor=await getActor(data.attackerUuid);if(actor?.isOwner)await actor.setFlag(ID,"aimTurn",data.turnKey);})();
+  }
+  if(!primaryGM()||!rules().enabled||rollType(message)!=="damage")return;
+  // Only the active GM processes a new damage card. Sequential dialogs avoid
+  // opening several wound proposals over one another during extra attacks.
+  const attack=attackForDamage(message,game.messages);
+  if(attack){
+    damageQueue=damageQueue.then(safe(async()=>{
+      if(!message.getFlag(ID,"damageLink")?.attackId)await message.setFlag(ID,"damageLink",{attackId:attack.id,checked:true});
+      await reviewDamage(message,attack);
+    })).catch(console.error);
+    return damageQueue;
+  }
 });
 /** The native attack roll message is the immutable source for each review, even if another attack is rolled. */
 Hooks.on("renderChatMessageHTML",(message,html)=>{
+  if(!html?.querySelector||html.querySelector(".ddm-chat-attack"))return;
+  if(game.user.isGM&&rollType(message)==="damage"){
+    const linked=attackForDamage(message,game.messages);
+    if(linked){
+      const review=message.getFlag(ID,"review")??linked.getFlag(ID,"review");
+      const root=node('<div class="ddm-chat-title"><i class="fa-solid fa-heart-pulse"></i> Ранение</div>'+ (review?'<div class="ddm-small">'+E(review.label??"Обработано")+'</div>':'<button type="button"><i class="fa-solid fa-check"></i> Рассмотреть ранение</button>'),'ddm ddm-chat-attack');
+      const button=root.querySelector("button");if(button)button.onclick=safe(()=>reviewDamage(message,linked));
+      (html.querySelector(".message-content")??html).append(root);
+    }
+    return;
+  }
   const attack=message.getFlag(ID,"attack");
-  if(!attack||!html?.querySelector||html.querySelector(".ddm-chat-attack"))return;
+  if(!attack)return;
   const root=node('<div class="ddm-chat-title"><i class="fa-solid fa-crosshairs"></i> '+E(attack.partName)+' <b>'+signed(attack.modifier)+'</b></div><div class="ddm-small">'+E(attack.targetName)+' · '+E(INTENTS[attack.intent]??"Любое ранение")+(attack.aim?" · бонусное действие":"")+'</div>','ddm ddm-chat-attack');
   const resolved=message.getFlag(ID,"review");
   if(resolved)root.append(node(E(resolved.label??"Обработано"),"ddm-small"));
-  else if(game.user.isGM){
+  if(game.user.isGM&&(!resolved||resolved.noWound)){
     const roll=message.rolls?.[0];
     if(roll){
       const miss=roll.isFumble||(!roll.isCritical&&Number(roll.total)<attack.ac);
       if(miss)root.append(node("Промах по сохранённому КД. Ранение не рассчитано.","ddm-small"));
-      const button=node('<button type="button"><i class="fa-solid fa-heart-pulse"></i> Рассчитать ранение</button>');
+      const button=node('<button type="button"><i class="fa-solid fa-heart-pulse"></i> Ручной расчёт ранения</button>');
       button.querySelector("button").onclick=safe(()=>reviewAttack(message,attack));
       root.append(button);
     }
@@ -153,8 +193,41 @@ async function applyWound(actor,part,wound,sourceId=""){
   }catch(err){if(old)await actor.createEmbeddedDocuments("ActiveEffect",[recovery]).catch(console.error);throw err;}
   return true;
 }
+async function reviewDamage(message,attackMessage){
+  if(!checkedGM())return;
+  const attack=attackMessage?.getFlag(ID,"attack");
+  if(!attack||attackMessage.getFlag(ID,"review")||message.getFlag(ID,"review")||busy.has(attackMessage.id))return;
+  busy.add(attackMessage.id);
+  try{
+    const actor=await getActor(attack.targetUuid), roll=attackMessage.rolls?.[0];
+    if(!actor||!roll)return;
+    const previous=wounds(actor).find(e=>e.getFlag(ID,"wound").sourceId===attackMessage.uuid);
+    if(previous){
+      const review={label:"Ранение уже применено"};
+      await attackMessage.setFlag(ID,"review",review);await message.setFlag(ID,"review",review);return;
+    }
+    const profile=profileFor(actor),part=profile.parts.find(p=>p.id===attack.partId);
+    if(!part||part.immune)return;
+    const estimate=estimateDamage(actor,message.rolls,attack.damageType);
+    const hit=hitFromRoll(roll,attack.ac);
+    const result=score({damage:estimate.damage,maxHP:hpOf(actor),margin:Number(roll.total)-Number(attack.ac),critical:!!roll.isCritical,hit},rules());
+    if(!hit||estimate.method==="cancelled"||!result.tier){
+      const label=!hit?"Промах · без ранения":estimate.method==="cancelled"?"Расчёт урона отменён системой":"Без ранения · "+result.points+" ОР";
+      // A miss or insufficient damage has no automatic wound; the GM may use
+      // the manual fallback on the original attack to correct circumstances.
+      const review={label,noWound:true,damageMessageId:message.id};
+      await attackMessage.setFlag(ID,"review",review);await message.setFlag(ID,"review",review);
+      return;
+    }
+    const targetDoc=await fromUuid(attack.targetUuid);
+    const label=await chooseWound(actor,profile,part,estimate.type,attack.intent,result,attackMessage.uuid,{
+      damage:estimate,targetName:attack.targetName,sources:[attackMessage,message],hidden:!!targetDoc?.hidden
+    });
+    if(label){const review={label,damageMessageId:message.id};await attackMessage.setFlag(ID,"review",review);await message.setFlag(ID,"review",review);}
+  }finally{busy.delete(attackMessage.id);}
+}
 async function reviewAttack(message,attack){
-  if(!checkedGM()||message.getFlag(ID,"review")||busy.has(message.id))return;
+  if(!checkedGM()||(message.getFlag(ID,"review")&&!message.getFlag(ID,"review").noWound)||busy.has(message.id))return;
   busy.add(message.id);
   try{
     const actor=await getActor(attack.targetUuid), roll=message.rolls?.[0];
@@ -162,17 +235,17 @@ async function reviewAttack(message,attack){
     if(!actor||!roll){ui.notifications.warn("Цель или бросок больше не доступны.");return;}
     const profile=profileFor(actor),part=profile.parts.find(p=>p.id===attack.partId);
     if(!part){ui.notifications.warn("Выбранная часть тела больше не существует.");return;}
-    const hit=!roll.isFumble&&(roll.isCritical||Number(roll.total)>=attack.ac);
+    const hit=hitFromRoll(roll,attack.ac);
     const panel=node('<p><b>'+E(actor.name)+'</b> · '+E(part.name)+' · '+E(attack.sourceName)+'</p><div class="ddm-fields"><label>Итог атаки<input data-roll type="number" value="'+Number(roll.total)+'"></label><label>КД в момент броска<input data-ac type="number" value="'+Number(attack.ac)+'"></label><label>Фактически нанесённый урон<input data-damage type="number" min="0" value="" placeholder="После сопротивлений"></label><label>Тип урона<select data-type>'+options(DAMAGE_TYPES,attack.damageType)+'</select></label><label>Намерение<select data-intent>'+options(INTENTS,attack.intent)+'</select></label><label>Макс. ОЗ<input data-hp type="number" min="1" value="'+hpOf(actor)+'"></label></div><label class="ddm-check"><input data-hit type="checkbox" '+(hit?"checked":"")+'> Попадание подтверждено мастером</label><label class="ddm-check"><input data-crit type="checkbox" '+(roll.isCritical?"checked":"")+'> Критическое попадание</label><p class="ddm-small">Урон применяется штатной системой. Это окно не уменьшает ОЗ повторно.</p>');
     const v=await dialog("CombatModuleDDM · расчёт ранения",panel,[{action:"calculate",label:"Рассчитать",default:true,callback:()=>({damage:Number(panel.querySelector("[data-damage]").value),type:panel.querySelector("[data-type]").value,intent:panel.querySelector("[data-intent]").value,hit:panel.querySelector("[data-hit]").checked,critical:panel.querySelector("[data-crit]").checked,maxHP:Number(panel.querySelector("[data-hp]").value),margin:Number(panel.querySelector("[data-roll]").value)-Number(panel.querySelector("[data-ac]").value)})},{action:"cancel",label:"Отмена",callback:()=>null}]);
     if(!v||typeof v!=="object")return;
     if(panel.querySelector("[data-damage]").value.trim()===""||v.damage<0||v.maxHP<=0){ui.notifications.warn("Укажите нанесённый урон и максимальные ОЗ.");return;}
     const result=score(v,rules());
-    const reviewed=await chooseWound(actor,profile,part,v.type,v.intent,result,message.uuid);
+    const reviewed=await chooseWound(actor,profile,part,v.type,v.intent,result,message.uuid,{targetName:attack.targetName,sources:[message],hidden:!!(await fromUuid(attack.targetUuid))?.hidden});
     if(reviewed)await message.setFlag(ID,"review",{label:reviewed});
   }finally{busy.delete(message.id);}
 }
-async function chooseWound(actor,profile,part,type,intent,result,sourceId=""){
+async function chooseWound(actor,profile,part,type,intent,result,sourceId="",context={}){
   if(!result.tier)return "Без ранения · "+result.points+" ОР";
   const all=library(),existing=existingData(actor,part),proposal=propose({library:all,part,material:profile.material,type,tier:result.tier,intent,existing,rules:rules()});
   if(proposal.unchanged)return "Ранение не ухудшилось";
@@ -181,7 +254,8 @@ async function chooseWound(actor,profile,part,type,intent,result,sourceId=""){
   const candidates=proposal.candidates.length?proposal.candidates:allMatches;
   if(!candidates.length){ui.notifications.warn("Нет подходящего ранения в библиотеке. Мастер может добавить своё.");return null;}
   const chosen=proposal.chosen??weighted(candidates);
-  const panel=node('<div class="ddm-result"><span>Точность <b>'+result.precision+'</b></span><span>Урон <b>'+result.power+'</b></span><span>ОР <b>'+result.points+'</b></span></div><div class="ddm-wound-tier tier-'+proposal.tier+'">'+E(formatTier(proposal.tier))+' ранение · '+E(part.name)+'</div>'+(proposal.candidates.length?"":'<p class="ddm-small">Нет ранения выбранной категории. Подтвердите альтернативный эффект или отмените.</p>')+'<label>Результат библиотеки<select data-wound>'+candidates.map(w=>'<option value="'+E(w.id)+'" '+(w.id===chosen?.id?"selected":"")+'>'+E(w.name)+'</option>').join("")+'</select></label><div data-summary></div><button type="button" data-reroll><i class="fa-solid fa-dice"></i> Перебросить вариант</button>');
+  const summaryHead=context.damage?'<div class="ddm-damage-summary"><b>'+E(context.targetName??actor.name)+'</b> · '+E(part.name)+'<br>Бросок урона: '+E(context.damage.raw)+' · '+(context.damage.method==="system"?'после сопротивлений: ':'предварительно: ')+E(context.damage.damage)+' · '+E(DAMAGE_TYPES[type]??type)+'<p class="ddm-small">'+(context.damage.method==="system"?'Штатный расчёт D&D 5e с обычным множителем.':'Нет штатного расчёта: взят бросок урона. Проверьте сопротивления вручную.')+' Урон к ОЗ повторно не применяется.</p></div>':'';
+  const panel=node(summaryHead+'<div class="ddm-result"><span>Точность <b>'+result.precision+'</b></span><span>Урон <b>'+result.power+'</b></span><span>ОР <b>'+result.points+'</b></span></div><div class="ddm-wound-tier tier-'+proposal.tier+'">'+E(formatTier(proposal.tier))+' ранение · '+E(part.name)+'</div>'+(proposal.candidates.length?"":'<p class="ddm-small">Нет ранения выбранной категории. Подтвердите альтернативный эффект или отмените.</p>')+'<label>Результат библиотеки<select data-wound>'+candidates.map(w=>'<option value="'+E(w.id)+'" '+(w.id===chosen?.id?"selected":"")+'>'+E(w.name)+'</option>').join("")+'</select></label><div data-summary></div><button type="button" data-reroll><i class="fa-solid fa-dice"></i> Перебросить вариант</button>');
   const select=panel.querySelector("[data-wound]"), summary=panel.querySelector("[data-summary]");
   function refresh(){const w=candidates.find(x=>x.id===select.value);if(!w)return;summary.innerHTML='<p><strong>Сразу:</strong> '+E(w.immediate)+'</p><p><strong>До лечения:</strong> '+E(w.persistent)+'</p><p class="ddm-small">Лечение: '+rules().days[w.tier-1]+' дн. · Сл Медицины '+rules().medicine[w.tier-1]+'.</p>';}
   select.onchange=refresh;panel.querySelector("[data-reroll]").onclick=()=>{select.value=weighted(candidates)?.id??select.value;refresh();};refresh();
@@ -189,12 +263,15 @@ async function chooseWound(actor,profile,part,type,intent,result,sourceId=""){
   if(!w||typeof w!=="object")return null;
   const applied=await applyWound(actor,part,w,sourceId);
   if(!applied)return "Ранение не изменилось";
-  await ChatMessage.create({speaker:ChatMessage.getSpeaker({actor}),content:'<div class="ddm ddm-chat-attack"><b class="ddm-wound-tier tier-'+w.tier+'">'+E(formatTier(w.tier))+' ранение — '+E(part.name)+'</b><p>'+E(w.name)+'</p><p>'+E(w.immediate)+'</p><p>'+E(w.persistent)+'</p></div>',whisper:game.users.filter(u=>u.isGM).map(u=>u.id)});
+  const restricted=context.hidden||actor.token?.hidden||context.sources?.some(m=>m.blind||(m.whisper?.length??0)>0);
+  const announcement={speaker:ChatMessage.getSpeaker({actor}),content:'<div class="ddm ddm-chat-attack ddm-notice-wound"><strong>'+E(context.targetName??actor.name)+' получает «'+E(w.name)+'» — '+E(w.immediate)+'</strong><span class="ddm-wound-tier tier-'+w.tier+'">'+E(formatTier(w.tier))+' ранение · '+E(part.name)+'</span><p><b>До лечения:</b> '+E(w.persistent)+'</p></div>'};
+  if(restricted)announcement.whisper=game.users.filter(u=>u.isGM).map(u=>u.id);
+  await ChatMessage.create(announcement);
   return w.name+" · "+formatTier(w.tier);
 }
 async function openDashboard(){
   const actor=selectedActor(), target=currentTarget();
-  const panel=node('<div class="ddm-dashboard-hero"><i class="fa-solid fa-crosshairs"></i><div><h2>CombatModuleDDM</h2><p>Тактические атаки и ранения</p></div></div><div class="ddm-dashboard-info"><span>Выбранный персонаж</span><strong>'+E(actor?.name??"Нет")+'</strong><span>Цель на сцене</span><strong>'+E(target?.name??"Нет")+'</strong></div><div class="ddm-actions"><button type="button" data-open="wounds"><i class="fa-solid fa-heart-pulse"></i><span>Ранения персонажа</span></button>'+(game.user.isGM?'<button type="button" data-open="anatomy"><i class="fa-solid fa-person"></i><span>Редактор анатомии</span></button><button type="button" data-open="area"><i class="fa-solid fa-burst"></i><span>Массовое ранение</span></button><button type="button" data-open="library"><i class="fa-solid fa-book"></i><span>Библиотека ранений</span></button><button type="button" data-open="rules"><i class="fa-solid fa-gear"></i><span>Правила и баланс</span></button><button type="button" data-open="test"><i class="fa-solid fa-crosshairs"></i><span>Просмотр макетов</span></button>':'')+'</div><p class="ddm-small">Для прицельной атаки назначьте одну цель (T) и нажмите штатную кнопку атаки. Быстрые броски обходят меню.</p>');
+  const panel=node('<div class="ddm-dashboard-hero"><i class="fa-solid fa-crosshairs"></i><div><h2>CombatModuleDDM</h2><p>Тактические атаки и ранения</p></div></div><div class="ddm-dashboard-info"><span>Выбранный персонаж</span><strong>'+E(actor?.name??"Нет")+'</strong><span>Цель на сцене</span><strong>'+E(target?.name??"Нет")+'</strong></div><div class="ddm-actions"><button type="button" data-open="wounds"><i class="fa-solid fa-heart-pulse"></i><span>Ранения персонажа</span></button>'+(game.user.isGM?'<button type="button" data-open="anatomy"><i class="fa-solid fa-person"></i><span>Редактор анатомии</span></button><button type="button" data-open="area"><i class="fa-solid fa-burst"></i><span>Массовое ранение</span></button><button type="button" data-open="library"><i class="fa-solid fa-book"></i><span>Каталог эффектов</span></button><button type="button" data-open="rules"><i class="fa-solid fa-gear"></i><span>Правила и баланс</span></button><button type="button" data-open="test"><i class="fa-solid fa-crosshairs"></i><span>Просмотр макетов</span></button>':'')+'</div><p class="ddm-small">Для прицельной атаки назначьте одну цель (T) и нажмите штатную кнопку атаки. Быстрые броски обходят меню.</p>');
   const actions={wounds:()=>openWounds(actor??target?.actor),anatomy:()=>editAnatomy(target?.actor??actor),area:areaDialog,library:editLibrary,rules:editRules,test:previewProfiles};
   for(const b of panel.querySelectorAll("[data-open]"))b.onclick=safe(()=>actions[b.dataset.open]());
   await dialog("CombatModuleDDM",panel,[{action:"close",label:"Закрыть",default:true}],{width:480});
@@ -235,7 +312,7 @@ async function editAnatomy(actor){
     });
   }
   function render(){
-    sel.innerHTML=parts.map(p=>'<option value="'+E(p.id)+'" '+(p.id===selected?"selected":"")+'>'+E(p.name)+'</option>').join("");
+    sel.innerHTML=groupedOptions(parts,selected);
     const p=parts.find(x=>x.id===selected);
     if(!p){detail.innerHTML="<p>Добавьте часть тела.</p>";redrawMap();return;}
     const custom=customWounds();
@@ -279,7 +356,7 @@ async function manualWound(actor){
   if(!checkedGM())return;
   const profile=profileFor(actor),parts=profile.parts.filter(p=>!p.immune);
   if(!parts.length)return;
-  const panel=node('<label>Часть тела<select data-part>'+options(Object.fromEntries(parts.map(p=>[p.id,p.name])),parts[0].id)+'</select></label><label>Степень<select data-tier>'+options({1:"Лёгкое",2:"Среднее",3:"Тяжёлое"},1)+'</select></label><label>Тип урона<select data-type>'+options(DAMAGE_TYPES,"bludgeoning")+'</select></label><label>Намерение<select data-intent>'+options(INTENTS,"any")+'</select></label>');
+  const panel=node('<label>Часть тела<select data-part>'+groupedOptions(parts,parts[0].id)+'</select></label><label>Степень<select data-tier>'+options({1:"Лёгкое",2:"Среднее",3:"Тяжёлое"},1)+'</select></label><label>Тип урона<select data-type>'+options(DAMAGE_TYPES,"bludgeoning")+'</select></label><label>Намерение<select data-intent>'+options(INTENTS,"any")+'</select></label>');
   const val=await dialog("CombatModuleDDM · ручное ранение",panel,[{action:"apply",label:"Выбрать ранение",default:true,callback:()=>({part:panel.querySelector("[data-part]").value,tier:Number(panel.querySelector("[data-tier]").value),type:panel.querySelector("[data-type]").value,intent:panel.querySelector("[data-intent]").value})},{action:"cancel",label:"Отмена",callback:()=>null}],{width:420});
   if(!val||typeof val!=="object")return;
   const part=parts.find(p=>p.id===val.part);
@@ -314,12 +391,19 @@ async function openWounds(actor){
 async function editLibrary(){
   if(!checkedGM())return;
   const custom=JSON.parse(JSON.stringify(customWounds()));
-  const panel=node('<div class="ddm-fields"><label>Поиск<input type="search" data-search placeholder="Название или ID"></label><label>Степень<select data-tier>'+options({all:"Все",1:"Лёгкое",2:"Среднее",3:"Тяжёлое"},"all")+'</select></label></div><label class="ddm-check"><input type="checkbox" data-only checked> Только пользовательские записи</label><div data-list class="ddm-library-list"></div><button type="button" data-new><i class="fa-solid fa-plus"></i> Новое ранение</button><p class="ddm-small">Изменения встроенных ранений сохраняются как переопределения в мире. Пользовательские ранения доступны в редакторе частей тела.</p>');
+  const panel=node('<div class="ddm-fields"><label>Поиск<input type="search" data-search placeholder="Название или ID"></label><label>Степень<select data-tier>'+options({all:"Все",1:"Лёгкое",2:"Среднее",3:"Тяжёлое"},"all")+'</select></label></div><div class="ddm-fields"><label>Зона<select data-catalog-group>'+options({all:"Все",...GROUPS},"all")+'</select></label><label>Тип урона<select data-catalog-type>'+options({all:"Все",...DAMAGE_TYPES},"all")+'</select></label><label>Материал<select data-catalog-material>'+options({all:"Все",...MATERIALS},"all")+'</select></label><label>Эффект<select data-catalog-intent>'+options({all:"Все",...INTENTS},"all")+'</select></label></div><label class="ddm-check"><input type="checkbox" data-only> Только пользовательские записи</label><div data-list class="ddm-library-list"></div><div class="ddm-inline"><button type="button" data-prev>Назад</button><span data-page class="ddm-small"></span><button type="button" data-next-page>Вперёд</button></div><button type="button" data-new><i class="fa-solid fa-plus"></i> Новое ранение</button><p class="ddm-small">Изменения встроенных ранений сохраняются как переопределения в мире. Пользовательские ранения доступны в редакторе частей тела.</p>');
   const list=panel.querySelector("[data-list]");
+  let page=0;const pageSize=40;
   function render(){
     const q=panel.querySelector("[data-search]").value.toLowerCase(),tier=panel.querySelector("[data-tier]").value,only=panel.querySelector("[data-only]").checked;
-    const entries=libraryWith(custom).filter(w=>(!only||custom.some(c=>c.id===w.id))&&(tier==="all"||Number(tier)===w.tier)&&(!q||(w.name+" "+w.id).toLowerCase().includes(q)));
-    list.innerHTML='<div class="ddm-small">Найдено '+entries.length+' · показано '+Math.min(100,entries.length)+'</div>'+entries.slice(0,100).map(w=>'<div class="ddm-library-row"><div><b>'+E(w.name)+'</b><small>'+E(w.id)+' · '+E(formatTier(w.tier))+'</small></div><button type="button" data-edit="'+E(w.id)+'" title="Редактировать"><i class="fa-solid fa-pen"></i></button>'+(custom.some(c=>c.id===w.id)?'<button type="button" data-delete="'+E(w.id)+'" title="Сбросить / удалить"><i class="fa-solid fa-trash"></i></button>':'')+'</div>').join("");
+    const read=k=>panel.querySelector("[data-catalog-"+k+"]").value;
+    const group=read("group"),type=read("type"),material=read("material"),intent=read("intent");
+    const entries=libraryWith(custom).filter(w=>(!only||custom.some(c=>c.id===w.id))&&(tier==="all"||Number(tier)===w.tier)&&(!q||(w.name+" "+w.id+" "+w.immediate+" "+w.persistent).toLowerCase().includes(q))&&(group==="all"||w.groups.includes(group)||w.groups.includes("any"))&&(type==="all"||w.types.includes(type)||w.types.includes("any"))&&(material==="all"||w.materials.includes(material)||w.materials.includes("any"))&&(intent==="all"||intent==="any"||w.intent===intent));
+    const pages=Math.max(1,Math.ceil(entries.length/pageSize));page=Math.min(page,pages-1);
+    panel.querySelector("[data-page]").textContent=(page+1)+" / "+pages;
+    panel.querySelector("[data-prev]").disabled=page===0;
+    panel.querySelector("[data-next-page]").disabled=page>=pages-1;
+    list.innerHTML='<div class="ddm-small">Найдено '+entries.length+'</div>'+entries.slice(page*pageSize,(page+1)*pageSize).map(w=>'<div class="ddm-library-row"><div><b>'+E(w.name)+'</b><small>'+E(w.id)+' · '+E(formatTier(w.tier))+' · '+E(w.groups.map(g=>GROUPS[g]??g).join(", "))+'</small><div class="ddm-catalog-effect">'+E(w.immediate)+'<br>'+E(w.persistent)+'</div></div><button type="button" data-edit="'+E(w.id)+'" title="Редактировать"><i class="fa-solid fa-pen"></i></button>'+(custom.some(c=>c.id===w.id)?'<button type="button" data-delete="'+E(w.id)+'" title="Сбросить / удалить"><i class="fa-solid fa-trash"></i></button>':'')+'</div>').join("");
     for(const b of list.querySelectorAll("[data-edit]"))b.onclick=safe(()=>editOne(entries.find(x=>x.id===b.dataset.edit)));
     for(const b of list.querySelectorAll("[data-delete]"))b.onclick=()=>{const i=custom.findIndex(w=>w.id===b.dataset.delete);if(i>=0)custom.splice(i,1);render();};
   }
@@ -337,12 +421,16 @@ async function editLibrary(){
     if(!val.name||!val.groups.length||!val.types.length||!val.materials.length){ui.notifications.warn("Нужны название, части тела, типы урона и анатомия.");return;}
     const i=custom.findIndex(x=>x.id===val.id);if(i>=0)custom[i]=val;else custom.push(val);render();
   }
-  panel.querySelector("[data-search]").oninput=render;
-  panel.querySelector("[data-tier]").onchange=render;
-  panel.querySelector("[data-only]").onchange=render;
+  const resetPage=()=>{page=0;render();};
+  panel.querySelector("[data-prev]").onclick=()=>{page=Math.max(0,page-1);render();list.scrollTop=0;};
+  panel.querySelector("[data-next-page]").onclick=()=>{page++;render();list.scrollTop=0;};
+  panel.querySelector("[data-search]").oninput=resetPage;
+  panel.querySelector("[data-tier]").onchange=resetPage;
+  panel.querySelector("[data-only]").onchange=resetPage;
+  for(const field of panel.querySelectorAll("[data-catalog-group],[data-catalog-type],[data-catalog-material],[data-catalog-intent]"))field.onchange=resetPage;
   panel.querySelector("[data-new]").onclick=safe(()=>editOne(null));
   render();
-  const result=await dialog("CombatModuleDDM · библиотека",panel,[{action:"save",label:"Сохранить изменения",default:true,callback:()=>true},{action:"cancel",label:"Отмена",callback:()=>false}],{width:650});
+  const result=await dialog("CombatModuleDDM · каталог эффектов",panel,[{action:"save",label:"Сохранить изменения",default:true,callback:()=>true},{action:"cancel",label:"Отмена",callback:()=>false}],{width:650});
   if(result===true){await game.settings.set(ID,"customWounds",{entries:custom});ui.notifications.info("Библиотека сохранена.");}
 }
 async function editRules(){

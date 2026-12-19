@@ -30,7 +30,7 @@
 .ddm-zone.is-selected path,.ddm-zone.is-selected circle{fill:#bf6656;fill-opacity:.9;stroke:#ffbf9e;stroke-width:2.3;filter:drop-shadow(0 0 4px #e19b6a80)}
 .ddm-map-tip{font-size:10px;color:var(--ddm-muted);text-align:center;margin-top:4px}
 .ddm-selection{display:flex;flex-direction:column;min-width:0;gap:4px}
-.ddm-partlist{display:grid;gap:3px;max-height:172px;overflow:auto}
+.ddm-partlist{display:grid;gap:3px;max-height:260px;overflow:auto;align-content:start;padding-right:3px}
 .ddm-partlist button{display:flex;justify-content:space-between;min-height:25px;font-size:12px;padding:3px 6px;border:1px solid var(--ddm-border);border-radius:4px;background:transparent}
 .ddm-partlist button.is-hover{border-color:var(--ddm-accent);background:#cea77125}
 .ddm-partlist button.is-selected{border-color:#c97e66;background:#c97e6633}
@@ -74,3 +74,14 @@
 .ddm-chat-title b{margin-left:auto;color:#c68e57}
 .ddm-chat-attack button{margin-top:5px;width:100%}
 @media(max-width:560px){.ddm-attack-grid,.ddm-edit-grid{grid-template-columns:1fr}.ddm-map{max-height:220px}.ddm-partlist{max-height:120px}}
+
+.ddm-partgroup{display:grid;gap:3px;margin:0 0 5px}
+.ddm-partgroup h4{font-size:10px;text-transform:uppercase;letter-spacing:.06em;color:var(--ddm-muted);font-weight:700;margin:3px 0;padding:5px 3px 2px;border-bottom:1px solid var(--ddm-border)}
+.ddm-partgroup button{width:100%;text-align:left}
+.ddm-zone .ddm-engrave,.ddm-zone:hover .ddm-engrave,.ddm-zone.is-hover .ddm-engrave,.ddm-zone.is-selected .ddm-engrave,.ddm-zone:focus .ddm-engrave{fill:none;stroke:var(--anatomy-accent,#a7b9c8);stroke-width:1;stroke-opacity:.65;pointer-events:none;filter:none}
+.ddm-attack-grid .ddm-map{max-height:320px}
+.ddm-catalog-effect{font-size:11px;line-height:1.35;margin-top:4px;color:var(--ddm-muted)}
+.ddm-notice-wound{padding:9px;border-left:3px solid var(--ddm-accent);background:var(--ddm-panel);border-radius:4px}
+.ddm-notice-wound strong{display:block;font-size:14px;margin-bottom:5px}
+.ddm-notice-wound p{margin:3px 0;font-size:12px}
+.ddm-damage-summary{margin:7px 0;padding:7px;background:var(--ddm-panel);border-radius:5px;border:1px solid var(--ddm-border)}

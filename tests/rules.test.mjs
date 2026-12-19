@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {PROFILES,TYPE_NAMES,profileFor,weighted} from "../scripts/anatomy.mjs";
+import {PROFILES,TYPE_NAMES,profileFor,weighted,groupedParts} from "../scripts/anatomy.mjs";
 import {DEFAULTS,LIBRARY,score,eligible,propose,upgradeTier,libraryWith} from "../scripts/rules.mjs";
 
 test("all 14 creature types have distinct profiles and valid zones",()=>{
@@ -51,4 +51,17 @@ test("severity accumulation, no stacking weaker wounds, chain priority",()=>{
 test("library identifiers are unique and progression links resolve",()=>{
   const ids=new Set(LIBRARY.map(w=>w.id));assert.equal(ids.size,LIBRARY.length);assert.ok(LIBRARY.length>100);
   for(const w of LIBRARY)if(w.next)assert.ok(ids.has(w.next),w.next);
+});
+
+test("limbs have separately targetable hands, knees and feet and manticore has wings and stinger",()=>{
+  for(const id of ["humanoid","giant","undead","construct","celestial","fiend"]){
+    const parts=PROFILES[id].parts;
+    for(const g of ["hand","knee","foot"])assert.equal(parts.filter(p=>p.group===g).length,2,id+" "+g);
+  }
+  const monster=PROFILES.monstrosity.parts;
+  assert.equal(monster.filter(p=>p.group==="wing").length,2);
+  assert.ok(monster.some(p=>p.id==="stinger"));
+  assert.equal(monster.length,19);
+  assert.ok(groupedParts(monster).some(g=>g.id==="lower"&&g.parts.length===6));
+  for(const group of ["knee","foot","paw"])assert.ok(eligible({library:LIBRARY,part:{id:"test",group},material:"organic",type:"bludgeoning",tier:2}).length);
 });

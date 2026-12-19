@@ -1,0 +1,35 @@
+name: Publish Foundry module release
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'module.json'
+      - '.github/workflows/release.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: combatmoduleddm-release
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test rules and damage calculation
+        run: node --test tests/rules.test.mjs tests/damage.test.mjs
+      - name: Build release assets
+        run: python3 tools/build_release.py --release --out release-assets
+      - name: Create tagged release with manifest and ZIP
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(python3 -c 'import json; print(json.load(open("module.json"))["version"])')
+          tag="v${version}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists. Bump module.json version to publish another release."
+            exit 0
+          fi
+          gh release create "$tag" release-assets/module.json "release-assets/CombatModuleDDM-$tag.zip" \
+            --target "$GITHUB_SHA" --title "CombatModuleDDM $tag" --notes-file CHANGELOG.md --latest

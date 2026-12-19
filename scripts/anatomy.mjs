@@ -4,7 +4,7 @@ export const TYPE_NAMES = {
   dragon:"Дракон", elemental:"Элементаль", fey:"Фея", fiend:"Исчадие", giant:"Великан",
   humanoid:"Гуманоид", monstrosity:"Монстр", ooze:"Слизь", plant:"Растение", undead:"Нежить"
 };
-export const GROUPS = {head:"Голова", eyes:"Глаза", body:"Корпус", arm:"Рука / передняя конечность", hand:"Кисть / хват", leg:"Нога / задняя конечность", wing:"Крыло", tail:"Хвост", core:"Ядро / особая зона", jaw:"Пасть", appendage:"Отросток"};
+export const GROUPS = {head:"Голова", eyes:"Глаза", body:"Корпус", arm:"Рука / передняя конечность", hand:"Кисть / хват", paw:"Передняя лапа", leg:"Нога / задняя конечность", knee:"Колено / сустав", foot:"Стопа / задняя лапа", wing:"Крыло", tail:"Хвост", core:"Ядро / особая зона", jaw:"Пасть", appendage:"Отросток"};
 const part = (id,name,group,penalty,weight,shape,x,y)=>({id,name,group,penalty,weight,shape,x,y,hidden:false,inherit:true,wounds:[]});
 const P = part;
 const humanoid = [
@@ -14,8 +14,12 @@ const humanoid = [
   P("left-arm","Левая рука","arm",3,15,"M207 89 L226 93 251 153 233 163 203 118Z",221,126),
   P("right-hand","Правая кисть","hand",4,5,"M69 155 L87 164 81 185 64 190 57 178Z",73,173),
   P("left-hand","Левая кисть","hand",4,5,"M251 155 L233 164 239 185 256 190 263 178Z",247,173),
-  P("right-leg","Правая нога","leg",3,12,"M130 170 L157 174 151 233 135 286 107 286 121 231Z",133,222),
-  P("left-leg","Левая нога","leg",3,12,"M190 170 L163 174 169 233 185 286 213 286 199 231Z",187,222),
+  P("right-leg","Правая нога","leg",3,10,"M130 170 L157 174 151 217 126 217Z M125 233 L150 233 135 269 116 269Z",139,200),
+  P("left-leg","Левая нога","leg",3,10,"M190 170 L163 174 169 217 194 217Z M195 233 L170 233 185 269 204 269Z",181,200),
+  P("right-knee","Правое колено","knee",4,3,"M126 217 L151 217 150 233 125 233Z",138,225),
+  P("left-knee","Левое колено","knee",4,3,"M169 217 L194 217 195 233 170 233Z",182,225),
+  P("right-foot","Правая стопа","foot",4,3,"M116 269 L135 269 135 285 105 285 106 278Z",121,278),
+  P("left-foot","Левая стопа","foot",4,3,"M185 269 L204 269 214 278 215 285 185 285Z",199,278),
   P("eyes","Глаза","eyes",7,1,"M141 43 Q149 39 155 44 L151 49 141 48Z M165 44 Q171 39 179 43 L179 48 169 49Z",160,45)
 ];
 const wings = [
@@ -27,10 +31,16 @@ const beast = [
   P("head","Голова","head",5,10,"M28 100 L38 72 51 90 75 83 93 107 76 132 44 136 22 119Z",54,107),
   P("jaw","Пасть","jaw",5,4,"M24 121 L48 121 68 130 51 145 27 137Z",42,133),
   P("body","Корпус","body",2,40,"M84 100 Q149 76 229 108 L242 147 Q188 171 91 150Z",162,127),
-  P("left-front","Передняя левая лапа","arm",3,12,"M106 145 L130 149 117 207 94 244 74 244 92 203Z",104,191),
-  P("right-front","Передняя правая лапа","arm",3,12,"M83 145 L102 151 83 207 60 233 43 233 65 199Z",72,187),
-  P("left-hind","Задняя левая лапа","leg",3,12,"M210 150 L238 144 246 189 225 244 202 244 219 191Z",225,193),
-  P("right-hind","Задняя правая лапа","leg",3,12,"M187 152 L208 154 207 188 185 230 165 230 184 188Z",188,186),
+  P("right-front","Правая передняя конечность","arm",3,9,"M83 145 L102 151 83 207 66 223 50 223 65 199Z",72,187),
+  P("right-front-paw","Правая передняя лапа","paw",4,3,"M50 223 L66 223 60 233 43 233Z",55,228),
+  P("left-front","Левая передняя конечность","arm",3,9,"M106 145 L130 149 117 207 103 234 85 234 92 203Z",104,191),
+  P("left-front-paw","Левая передняя лапа","paw",4,3,"M85 234 L103 234 94 244 74 244Z",88,239),
+  P("right-hind","Правая задняя конечность","leg",3,9,"M187 152 L208 154 207 181 185 181Z M183 194 L204 194 185 219 170 219Z",190,165),
+  P("right-knee","Правое колено","knee",4,3,"M185 181 L207 181 204 194 183 194Z",195,187),
+  P("right-hind-paw","Правая задняя лапа","foot",4,3,"M170 219 L185 219 185 230 165 230Z",175,225),
+  P("left-hind","Левая задняя конечность","leg",3,9,"M210 150 L238 144 246 181 220 181Z M221 195 L244 195 225 234 207 234Z",225,170),
+  P("left-knee","Левое колено","knee",4,3,"M220 181 L246 181 244 195 221 195Z",233,188),
+  P("left-hind-paw","Левая задняя лапа","foot",4,3,"M207 234 L225 234 225 244 202 244Z",213,239),
   P("tail","Хвост","tail",3,8,"M239 111 Q272 117 285 87 L300 64 Q307 112 276 137 L243 143Z",274,112),
   P("eyes","Глаза","eyes",7,1,"M44 105 Q52 99 60 105 L54 110 45 110Z",52,105)
 ];
@@ -42,12 +52,56 @@ const dragon = [
   P("head","Голова","head",5,8,"M135 55 L119 28 147 45 160 38 173 45 201 28 185 55 190 83 172 101 148 101 130 83Z",160,68),
   P("jaw","Пасть","jaw",5,4,"M145 88 L175 88 180 106 160 117 140 106Z",160,101),
   P("neck","Шея","body",6,4,"M146 116 L174 116 185 140 135 140Z",160,127),
-  P("left-front","Левая передняя лапа","arm",3,9,"M112 144 L91 165 77 196 96 203 121 180 135 150Z",106,172),
-  P("right-front","Правая передняя лапа","arm",3,9,"M208 144 L229 165 243 196 224 203 199 180 185 150Z",214,172),
-  P("left-hind","Левая задняя лапа","leg",3,9,"M126 207 L96 225 83 260 110 266 145 238Z",113,242),
-  P("right-hind","Правая задняя лапа","leg",3,9,"M194 207 L224 225 237 260 210 266 175 238Z",207,242),
+  P("left-front","Левая передняя конечность","arm",3,8,"M112 144 L91 165 82 183 103 188 121 180 135 150Z",106,172),
+  P("right-front","Правая передняя конечность","arm",3,8,"M208 144 L229 165 238 183 217 188 199 180 185 150Z",214,172),
+  P("left-front-paw","Левая передняя лапа","paw",4,3,"M82 183 L103 188 96 203 77 196Z",90,193),
+  P("right-front-paw","Правая передняя лапа","paw",4,3,"M238 183 L217 188 224 203 243 196Z",230,193),
+  P("left-hind","Левая задняя конечность","leg",3,8,"M126 207 L103 219 121 234 145 238Z",126,224),
+  P("right-hind","Правая задняя конечность","leg",3,8,"M194 207 L217 219 199 234 175 238Z",194,224),
+  P("left-knee","Левое колено","knee",4,3,"M103 219 L121 234 114 247 91 239Z",106,233),
+  P("right-knee","Правое колено","knee",4,3,"M217 219 L199 234 206 247 229 239Z",214,233),
+  P("left-hind-paw","Левая задняя лапа","foot",4,3,"M91 239 L114 247 110 266 83 260Z",99,254),
+  P("right-hind-paw","Правая задняя лапа","foot",4,3,"M229 239 L206 247 210 266 237 260Z",221,254),
   P("eyes","Глаза","eyes",7,1,"M138 68 L153 71 147 77Z M182 68 L167 71 173 77Z",160,73)
 ];
+// Original manticore silhouette: feline face and mane, bat wings, four segmented legs, scorpion-like tail.
+const manticore = [
+  P("right-wing","Правое крыло","wing",3,10,"M132 125 Q93 49 22 20 Q45 56 40 96 Q65 81 85 118 L105 109 132 140Z",75,74),
+  P("left-wing","Левое крыло","wing",3,10,"M153 128 Q162 36 258 19 Q227 58 249 94 Q216 80 203 121 Q183 103 165 143Z",196,71),
+  P("tail","Хвост","tail",3,8,"M234 155 Q293 167 290 118 Q285 77 282 51 L300 51 Q315 96 308 132 Q301 189 234 179Z",288,124),
+  P("stinger","Жало хвоста","tail",5,3,"M282 51 L276 33 284 21 301 25 314 43 302 39 300 51Z",295,37),
+  P("right-front","Правая передняя конечность","arm",3,8,"M100 167 L122 174 112 213 91 249 71 249 92 211Z",97,212),
+  P("right-front-paw","Правая передняя лапа","paw",4,3,"M71 249 L91 249 94 260 63 260 64 254Z",79,255),
+  P("right-hind","Правая задняя конечность","leg",3,8,"M195 170 L215 180 207 209 185 209Z M185 222 L205 222 192 250 175 250Z",200,192),
+  P("right-knee","Правое колено","knee",4,3,"M185 209 L207 209 205 222 185 222Z",196,216),
+  P("right-hind-paw","Правая задняя лапа","foot",4,3,"M175 250 L192 250 195 260 165 260 165 255Z",180,255),
+  P("body","Корпус","body",2,31,"M92 131 Q151 103 224 125 Q246 135 249 158 Q243 176 222 186 Q162 191 109 175Z",174,150),
+  P("left-front","Левая передняя конечность","arm",3,8,"M123 171 L145 177 138 220 122 268 103 268 112 217Z",125,220),
+  P("left-front-paw","Левая передняя лапа","paw",4,3,"M103 268 L122 268 126 280 95 280 96 274Z",111,274),
+  P("left-hind","Левая задняя конечность","leg",3,8,"M221 176 L243 168 251 210 229 210Z M229 224 L250 224 239 268 216 268Z",237,190),
+  P("left-knee","Левое колено","knee",4,3,"M229 210 L251 210 250 224 229 224Z",239,217),
+  P("left-hind-paw","Левая задняя лапа","foot",4,3,"M216 268 L239 268 243 280 209 280 210 274Z",225,274),
+  P("neck","Шея и грива","body",5,5,"M84 105 L105 95 116 111 127 114 120 133 134 149 122 166 118 184 97 171 75 180 77 158 61 146Z",99,141),
+  P("head","Голова","head",5,8,"M30 112 L27 91 44 100 57 89 73 98 87 91 86 117 Q99 140 74 154 L47 151 Q20 146 20 130Z",57,124),
+  P("jaw","Пасть","jaw",5,4,"M25 134 Q48 145 74 134 L80 144 Q70 160 49 161 L28 150Z",50,149),
+  P("eyes","Глаза","eyes",7,1,"M33 120 Q43 113 48 120 L42 125Z M61 120 Q69 113 77 120 L68 125Z",56,120)
+];
+// Thin engraved details are drawn inside their own selectable region.
+const mantleDetails={
+  "right-wing":"M132 125 Q79 70 40 96 M105 109 Q80 65 22 20",
+  "left-wing":"M153 128 Q195 62 249 94 M183 103 Q219 56 258 19",
+  "body":"M127 144 Q165 120 218 141 M130 166 Q177 179 221 161",
+  "neck":"M85 108 L93 134 82 150 M107 114 L112 142 100 167",
+  "head":"M47 101 L46 110 M68 99 L70 109 M48 127 Q56 133 62 127",
+  "jaw":"M31 143 Q50 150 73 142 M41 145 L43 150 M63 145 L61 150",
+  "tail":"M278 156 L291 172 M292 134 L306 139 M290 111 L307 112 M285 83 L303 80 M284 60 L300 59",
+  "stinger":"M284 32 Q295 30 304 38",
+  "left-front-paw":"M105 272 L105 279 M113 272 L113 279",
+  "right-front-paw":"M72 253 L72 259 M80 253 L80 259",
+  "left-hind-paw":"M219 272 L219 279 M229 272 L229 279",
+  "right-hind-paw":"M174 253 L174 259 M183 253 L183 259"
+};
+for(const p of manticore)if(mantleDetails[p.id])p.detail=mantleDetails[p.id];
 const ooze = [
   P("body","Масса","body",1,60,"M28 216 Q10 177 45 155 Q45 79 119 99 Q151 22 203 113 Q276 97 268 159 Q316 198 281 235 Q151 278 28 216Z",155,182),
   P("left-lobe","Левый отросток","appendage",3,15,"M44 157 Q-3 126 20 99 Q32 85 62 134Z",32,135),
@@ -90,7 +144,7 @@ export const PROFILES = {
   fiend:make("fiend","organic",[...wings,tail,...humanoid],"#bc8983"),
   construct:make("construct","solid",[...humanoid,core],"#b4b9c7"),
   undead:make("undead","undead",humanoid,"#a8b3ac"),
-  monstrosity:make("monstrosity","organic",beast.map(p=>p.id==="head"?{...p,shape:"M23 117 L39 66 52 88 73 59 94 106 85 138 42 141Z"}:p),"#b3a2cb"),
+  monstrosity:make("monstrosity","organic",manticore,"#c5a77d"),
   aberration:make("aberration","organic",aberration,"#b5a0c7"),
   ooze:make("ooze","amorphous",ooze,"#a2cda2"),
   plant:make("plant","plant",plant,"#97b38a"),
@@ -108,6 +162,19 @@ export function profileFor(actor) {
   const base = PROFILES[custom?.template]??PROFILES[creatureType(actor)];
   if (!custom) return clone(base);
   return {...clone(base),material:MATERIALS[custom.material]?custom.material:base.material,parts:Array.isArray(custom.parts)?clone(custom.parts):clone(base.parts)};
+}
+export const SECTION_NAMES={head:"Голова и органы чувств",body:"Корпус",upper:"Верхние / передние конечности",lower:"Нижние / задние конечности",wing:"Крылья",tail:"Хвост",special:"Особые зоны"};
+export function sectionFor(part){
+  if(["head","eyes","jaw"].includes(part.group))return "head";
+  if(part.group==="body")return "body";
+  if(["arm","hand","paw"].includes(part.group))return "upper";
+  if(["leg","knee","foot"].includes(part.group))return "lower";
+  if(part.group==="wing")return "wing";
+  if(part.group==="tail")return "tail";
+  return "special";
+}
+export function groupedParts(parts){
+  return Object.entries(SECTION_NAMES).map(([id,name])=>({id,name,parts:parts.filter(p=>sectionFor(p)===id)})).filter(g=>g.parts.length);
 }
 export function visibleParts(profile, gm=false) {
   return profile.parts.filter(p=>gm||!p.hidden);

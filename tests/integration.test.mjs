@@ -30,7 +30,8 @@ test("native attack config integration: zones, aim, normal, native bonus, metada
   assert.equal(dlg.applicationClass,cl);
   const app=new dlg.applicationClass();
   await app._onRender({},{});app.rebuild();
-  assert.equal(document.querySelectorAll(".ddm-zone").length,12);
+  assert.equal(document.querySelectorAll(".ddm-zone").length,18);
+  assert.ok(document.querySelectorAll(".ddm-partgroup").length>=5);
   document.querySelector('button[data-part="left-wing"]').click();
   assert.deepEqual(app.parts,["7","-3"]);
   const aim=document.querySelector("[data-aim]");aim.checked=true;aim.dispatchEvent(new window.Event("change",{bubbles:true}));
@@ -42,4 +43,39 @@ test("native attack config integration: zones, aim, normal, native bonus, metada
   document.querySelector("[data-normal]").click();
   assert.deepEqual(app.parts,["7"]);
   await app._onRender({},{});assert.equal(document.querySelectorAll(".ddm-attack").length,1);
+});
+
+test("damage message auto-calculates and GM confirms exactly one public injury",async()=>{
+  const flags=(object)=>({getFlag(ns,k){return k.split(".").reduce((a,p)=>a?.[p],object[ns]);},async setFlag(ns,k,v){(object[ns]??={})[k]=v;}});
+  const attack={id:"atk",uuid:"ChatMessage.atk",rolls:[{total:26,isCritical:false,isFumble:false}],...flags({dnd5e:{roll:{type:"attack"},activity:{uuid:"Item.sword.Activity.atk"}},combatmoduleddm:{attack:{targetUuid:"Scene.x.Token.y",targetName:"Дракон",partId:"left-wing",intent:"mobility",damageType:"slashing",ac:16}}})};
+  const origin={id:"usage",getAssociatedRolls:()=>[attack],...flags({dnd5e:{}})};
+  const dcfg={subject:{uuid:"Item.sword.Activity.atk"},event:{target:{closest:()=>({dataset:{messageId:"usage"}})}}};
+  const dmsg={data:{flags:{}}};
+  game.messages=new Map([["atk",attack],["usage",origin]]);
+  hooks.get("dnd5e.postDamageRollConfiguration")([{}],dcfg,{},dmsg);
+  assert.deepEqual(dmsg.data.flags.combatmoduleddm.damageLink,{attackId:"atk",checked:true});
+  const damage={id:"dmg",uuid:"ChatMessage.dmg",rolls:[{total:30,options:{type:"slashing"}}],whisper:[],...flags({dnd5e:{roll:{type:"damage"},originatingMessage:"usage",activity:{uuid:"Item.sword.Activity.atk"}},combatmoduleddm:dmsg.data.flags.combatmoduleddm})};
+  game.messages.set("dmg",damage);
+  game.users=[{id:"gm",isGM:true,active:true}];game.user.id="gm";
+  actor.system.attributes.movement={fly:50};
+  actor.effects=[];
+  actor.calculateDamage=(entries)=>Object.assign(entries.map(x=>({...x,value:x.value/2})),{amount:15});
+  actor.createEmbeddedDocuments=async(type,items)=>{for(const item of items)actor.effects.push({getFlag:(ns,k)=>item.flags[ns][k]});return actor.effects;};
+  globalThis.fromUuid=async()=>({actor,hidden:false});
+  const notices=[];
+  globalThis.ui={notifications:{warn:()=>{},error:e=>{throw Error(e);},info:()=>{}}};
+  globalThis.ChatMessage={getSpeaker:()=>({alias:"test"}),create:async d=>notices.push(d)};
+  globalThis.foundry={utils:{getProperty:(a,k)=>k.split(".").reduce((v,p)=>v?.[p],a)},applications:{api:{DialogV2:{wait:async info=>{
+    assert.ok(info.content.textContent.includes("после сопротивлений: 15"));
+    return info.buttons.find(b=>b.action==="apply").callback();
+  }}}}};
+  await hooks.get("createChatMessage")(damage,{},"player");
+  assert.equal(actor.effects.length,1);
+  assert.equal(actor.effects[0].getFlag("combatmoduleddm","wound").tier,2);
+  assert.ok(notices[0].content.includes("Дракон получает «"));
+  assert.equal(notices[0].whisper,undefined);
+  assert.ok(attack.getFlag("combatmoduleddm","review"));
+  await hooks.get("createChatMessage")(damage,{},"player");
+  assert.equal(actor.effects.length,1);
+  assert.equal(notices.length,1);
 });
