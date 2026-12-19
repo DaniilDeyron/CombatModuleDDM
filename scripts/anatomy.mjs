@@ -4,7 +4,7 @@ export const TYPE_NAMES = {
   dragon:"Дракон", elemental:"Элементаль", fey:"Фея", fiend:"Исчадие", giant:"Великан",
   humanoid:"Гуманоид", monstrosity:"Монстр", ooze:"Слизь", plant:"Растение", undead:"Нежить"
 };
-export const GROUPS = {head:"Голова", eyes:"Глаза", body:"Корпус", arm:"Рука / передняя конечность", hand:"Кисть / хват", paw:"Передняя лапа", leg:"Нога / задняя конечность", knee:"Колено / сустав", foot:"Стопа / задняя лапа", wing:"Крыло", tail:"Хвост", core:"Ядро / особая зона", jaw:"Пасть", appendage:"Отросток"};
+export const GROUPS = {head:"Голова", eyes:"Глаза", body:"Корпус", arm:"Рука / передняя конечность", hand:"Кисть / хват", paw:"Передняя лапа", leg:"Нога / задняя конечность", knee:"Колено / сустав", foot:"Стопа / задняя лапа", wing:"Крыло", tail:"Хвост", core:"Ядро / особая зона", jaw:"Челюсть / пасть", spine:"Позвоночник", appendage:"Отросток"};
 const part = (id,name,group,penalty,weight,shape,x,y)=>({id,name,group,penalty,weight,shape,x,y,hidden:false,inherit:true,wounds:[]});
 const P = part;
 const humanoid = [
@@ -20,6 +20,8 @@ const humanoid = [
   P("left-knee","Левое колено","knee",4,3,"M169 217 L194 217 195 233 170 233Z",182,225),
   P("right-foot","Правая стопа","foot",4,3,"M116 269 L135 269 135 285 105 285 106 278Z",121,278),
   P("left-foot","Левая стопа","foot",4,3,"M185 269 L204 269 214 278 215 285 185 285Z",199,278),
+  P("spine","Позвоночник","spine",6,2,"M155 90 L165 90 165 162 155 162Z",160,126),
+  P("jaw","Челюсть","jaw",5,3,"M142 65 Q160 74 178 65 L171 78 160 82 149 78Z",160,74),
   P("eyes","Глаза","eyes",7,1,"M141 43 Q149 39 155 44 L151 49 141 48Z M165 44 Q171 39 179 43 L179 48 169 49Z",160,45)
 ];
 const wings = [
@@ -42,6 +44,7 @@ const beast = [
   P("left-knee","Левое колено","knee",4,3,"M220 181 L246 181 244 195 221 195Z",233,188),
   P("left-hind-paw","Левая задняя лапа","foot",4,3,"M207 234 L225 234 225 244 202 244Z",213,239),
   P("tail","Хвост","tail",3,8,"M239 111 Q272 117 285 87 L300 64 Q307 112 276 137 L243 143Z",274,112),
+  P("spine","Позвоночник","spine",6,2,"M102 104 Q160 88 215 108 L214 117 Q160 98 103 113Z",160,106),
   P("eyes","Глаза","eyes",7,1,"M44 105 Q52 99 60 105 L54 110 45 110Z",52,105)
 ];
 const dragon = [
@@ -62,6 +65,7 @@ const dragon = [
   P("right-knee","Правое колено","knee",4,3,"M217 219 L199 234 206 247 229 239Z",214,233),
   P("left-hind-paw","Левая задняя лапа","foot",4,3,"M91 239 L114 247 110 266 83 260Z",99,254),
   P("right-hind-paw","Правая задняя лапа","foot",4,3,"M229 239 L206 247 210 266 237 260Z",221,254),
+  P("spine","Позвоночник","spine",6,2,"M155 145 L165 145 165 229 155 229Z",160,183),
   P("eyes","Глаза","eyes",7,1,"M138 68 L153 71 147 77Z M182 68 L167 71 173 77Z",160,73)
 ];
 // Original manticore silhouette: feline face and mane, bat wings, four segmented legs, scorpion-like tail.
@@ -84,6 +88,7 @@ const manticore = [
   P("neck","Шея и грива","body",5,5,"M84 105 L105 95 116 111 127 114 120 133 134 149 122 166 118 184 97 171 75 180 77 158 61 146Z",99,141),
   P("head","Голова","head",5,8,"M30 112 L27 91 44 100 57 89 73 98 87 91 86 117 Q99 140 74 154 L47 151 Q20 146 20 130Z",57,124),
   P("jaw","Пасть","jaw",5,4,"M25 134 Q48 145 74 134 L80 144 Q70 160 49 161 L28 150Z",50,149),
+  P("spine","Позвоночник","spine",6,2,"M132 136 Q175 118 223 137 L221 145 Q175 129 133 145Z",176,137),
   P("eyes","Глаза","eyes",7,1,"M33 120 Q43 113 48 120 L42 125Z M61 120 Q69 113 77 120 L68 125Z",56,120)
 ];
 // Thin engraved details are drawn inside their own selectable region.
@@ -166,7 +171,7 @@ export function profileFor(actor) {
 export const SECTION_NAMES={head:"Голова и органы чувств",body:"Корпус",upper:"Верхние / передние конечности",lower:"Нижние / задние конечности",wing:"Крылья",tail:"Хвост",special:"Особые зоны"};
 export function sectionFor(part){
   if(["head","eyes","jaw"].includes(part.group))return "head";
-  if(part.group==="body")return "body";
+  if(["body","spine"].includes(part.group))return "body";
   if(["arm","hand","paw"].includes(part.group))return "upper";
   if(["leg","knee","foot"].includes(part.group))return "lower";
   if(part.group==="wing")return "wing";

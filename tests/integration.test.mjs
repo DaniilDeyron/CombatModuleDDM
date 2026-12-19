@@ -30,8 +30,19 @@ test("native attack config integration: zones, aim, normal, native bonus, metada
   assert.equal(dlg.applicationClass,cl);
   const app=new dlg.applicationClass();
   await app._onRender({},{});app.rebuild();
-  assert.equal(document.querySelectorAll(".ddm-zone").length,18);
+  assert.equal(document.querySelectorAll(".ddm-zone").length,19);
   assert.ok(document.querySelectorAll(".ddm-partgroup").length>=5);
+  document.querySelector('button[data-part="eyes"]').click();
+  assert.ok(document.querySelector("[data-intent-label]").hidden);
+  assert.equal(document.querySelector("[data-fixed]").textContent,"Нарушить зрение");
+  document.querySelector('button[data-part="body"]').click();
+  assert.equal(document.querySelector("[data-intent-label]").hidden,false);
+  assert.deepEqual([...document.querySelectorAll("[data-intent] option")].map(o=>o.value),["any","concentration","weaken","bleed"]);
+  document.querySelector("[data-intent]").value="bleed";
+  document.querySelector("[data-intent]").dispatchEvent(new window.Event("change",{bubbles:true}));
+  document.querySelector('button[data-part="left-knee"]').click();
+  assert.equal(document.querySelector("[data-fixed]").textContent,"Ограничить подвижность");
+  assert.ok(document.querySelector("[data-intent-label]").hidden);
   document.querySelector('button[data-part="left-wing"]').click();
   assert.deepEqual(app.parts,["7","-3"]);
   const aim=document.querySelector("[data-aim]");aim.checked=true;aim.dispatchEvent(new window.Event("change",{bubbles:true}));
@@ -39,6 +50,7 @@ test("native attack config integration: zones, aim, normal, native bonus, metada
   hooks.get("dnd5e.postAttackRollConfiguration")([{}],cfg,dlg,msg);
   assert.equal(msg.data.flags.combatmoduleddm.attack.partId,"left-wing");
   assert.equal(msg.data.flags.combatmoduleddm.attack.modifier,-1);
+  assert.equal(msg.data.flags.combatmoduleddm.attack.intent,"mobility");
   assert.equal(msg.data.flags.combatmoduleddm.attack.ac,16);
   document.querySelector("[data-normal]").click();
   assert.deepEqual(app.parts,["7"]);
@@ -72,7 +84,7 @@ test("damage message auto-calculates and GM confirms exactly one public injury",
   await hooks.get("createChatMessage")(damage,{},"player");
   assert.equal(actor.effects.length,1);
   assert.equal(actor.effects[0].getFlag("combatmoduleddm","wound").tier,2);
-  assert.ok(notices[0].content.includes("Дракон получает «"));
+  assert.ok(notices[0].content.includes("Дракон получает «Порванное крыло»"));
   assert.equal(notices[0].whisper,undefined);
   assert.ok(attack.getFlag("combatmoduleddm","review"));
   await hooks.get("createChatMessage")(damage,{},"player");

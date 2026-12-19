@@ -1,5 +1,5 @@
 import {profileFor,creatureType,PROFILES,TYPE_NAMES,GROUPS,MATERIALS,visibleParts,weighted} from "./anatomy.mjs";
-import {DEFAULTS,TIERS,INTENTS,DAMAGE_TYPES,LIBRARY,libraryWith,eligible,score,propose} from "./rules.mjs";
+import {DEFAULTS,TIERS,INTENTS,DAMAGE_TYPES,LIBRARY,libraryWith,eligible,score,propose,goalsFor,zoneIntents,assignmentIds} from "./rules.mjs";
 import {E,node,options,dialog,anatomySvg,attackPanel,groupedOptions} from "./ui.mjs";
 import {attackForDamage,linkedAttack,originFromConfig,estimateDamage,hitFromRoll,rollType} from "./damage.mjs";
 const ID="combatmoduleddm";
@@ -24,6 +24,11 @@ function acOf(actor){const ac=Number(actor?.system?.attributes?.ac?.value);retur
 function hpOf(actor){return Number(actor?.system?.attributes?.hp?.max)||0;}
 function wounds(actor){return [...(actor?.effects??[])].filter(e=>e.getFlag(ID,"wound"));}
 function partWound(actor,id){return wounds(actor).find(e=>e.getFlag(ID,"wound").partId===id);}
+function knownDamageTypes(activity){
+  const raw=Array.from(activity?.damage?.parts??[]).flatMap(p=>Array.from(p?.types??[]));
+  raw.push(...Array.from(activity?.item?.system?.damage?.base?.types??[]));
+  return [...new Set(raw.filter(t=>t in DAMAGE_TYPES&&t!=="other"))];
+}
 function spellDamageType(activity){const p=activity?.damage?.parts?.[0];return [...(p?.types??[])][0]??"other";}
 function formatTier(t){return TIERS[t]??"Без ранения";}
 function signed(n){return (n>0?"+":"")+n;}
@@ -44,7 +49,7 @@ Hooks.once("init",()=>{
 Hooks.once("ready",()=>{
   if(game.system.id!=="dnd5e")return;
   game.modules.get(ID).api={open:safe(openDashboard),editAnatomy:safe(editAnatomy),openWounds:safe(openWounds),area:safe(areaDialog),score,profiles:PROFILES};
-  console.info(ID,"0.2.0 ready · dnd5e",game.system.version);
+  console.info(ID,"0.3.0 ready · dnd5e",game.system.version);
 });
 Hooks.on("getSceneControlButtons",controls=>{
   if(game.system.id!=="dnd5e")return;
@@ -90,7 +95,7 @@ function configureAttack(config,dialogConfig,message){
       const form=this.form??this.element?.querySelector("form");
       if(!form||form.querySelector(".ddm-attack"))return;
       try{
-        const panel=attackPanel({profile,target:{name:target.name,img:target.actor.img},aimBonus:rule.aim,state,aimSpent:aimIsSpent(attacker,turnKey),gm:game.user.isGM,onChange:()=>this.rebuild()});
+        const panel=attackPanel({profile,target:{name:target.name,img:target.actor.img},aimBonus:rule.aim,state,aimSpent:aimIsSpent(attacker,turnKey),gm:game.user.isGM,library:library(),damageTypes:knownDamageTypes(config.subject),onChange:()=>this.rebuild()});
         form.prepend(panel);
         this.element?.classList.add("ddm-attack-window");
       }catch(err){console.error(ID,"Unable to render anatomy",err);}
@@ -156,7 +161,7 @@ Hooks.on("renderChatMessageHTML",(message,html)=>{
   }
   const attack=message.getFlag(ID,"attack");
   if(!attack)return;
-  const root=node('<div class="ddm-chat-title"><i class="fa-solid fa-crosshairs"></i> '+E(attack.partName)+' <b>'+signed(attack.modifier)+'</b></div><div class="ddm-small">'+E(attack.targetName)+' · '+E(INTENTS[attack.intent]??"Любое ранение")+(attack.aim?" · бонусное действие":"")+'</div>','ddm ddm-chat-attack');
+  const root=node('<div class="ddm-chat-title"><i class="fa-solid fa-crosshairs"></i> '+E(attack.partName)+' <b>'+signed(attack.modifier)+'</b></div><div class="ddm-small">'+E(attack.targetName)+' · '+E(INTENTS[attack.intent]??INTENTS.any)+(attack.aim?" · бонусное действие":"")+'</div>','ddm ddm-chat-attack');
   const resolved=message.getFlag(ID,"review");
   if(resolved)root.append(node(E(resolved.label??"Обработано"),"ddm-small"));
   if(game.user.isGM&&(!resolved||resolved.noWound)){
@@ -236,7 +241,8 @@ async function reviewAttack(message,attack){
     const profile=profileFor(actor),part=profile.parts.find(p=>p.id===attack.partId);
     if(!part){ui.notifications.warn("Выбранная часть тела больше не существует.");return;}
     const hit=hitFromRoll(roll,attack.ac);
-    const panel=node('<p><b>'+E(actor.name)+'</b> · '+E(part.name)+' · '+E(attack.sourceName)+'</p><div class="ddm-fields"><label>Итог атаки<input data-roll type="number" value="'+Number(roll.total)+'"></label><label>КД в момент броска<input data-ac type="number" value="'+Number(attack.ac)+'"></label><label>Фактически нанесённый урон<input data-damage type="number" min="0" value="" placeholder="После сопротивлений"></label><label>Тип урона<select data-type>'+options(DAMAGE_TYPES,attack.damageType)+'</select></label><label>Намерение<select data-intent>'+options(INTENTS,attack.intent)+'</select></label><label>Макс. ОЗ<input data-hp type="number" min="1" value="'+hpOf(actor)+'"></label></div><label class="ddm-check"><input data-hit type="checkbox" '+(hit?"checked":"")+'> Попадание подтверждено мастером</label><label class="ddm-check"><input data-crit type="checkbox" '+(roll.isCritical?"checked":"")+'> Критическое попадание</label><p class="ddm-small">Урон применяется штатной системой. Это окно не уменьшает ОЗ повторно.</p>');
+    const panel=node('<p><b>'+E(actor.name)+'</b> · '+E(part.name)+' · '+E(attack.sourceName)+'</p><div class="ddm-fields"><label>Итог атаки<input data-roll type="number" value="'+Number(roll.total)+'"></label><label>КД в момент броска<input data-ac type="number" value="'+Number(attack.ac)+'"></label><label>Фактически нанесённый урон<input data-damage type="number" min="0" value="" placeholder="После сопротивлений"></label><label>Тип урона<select data-type>'+options(DAMAGE_TYPES,attack.damageType)+'</select></label><label>Намерение<select data-intent>'+options({any:INTENTS.any,...goalsFor({library:library(),part,material:profile.material,types:[attack.damageType]})},attack.intent)+'</select></label><label>Макс. ОЗ<input data-hp type="number" min="1" value="'+hpOf(actor)+'"></label></div><label class="ddm-check"><input data-hit type="checkbox" '+(hit?"checked":"")+'> Попадание подтверждено мастером</label><label class="ddm-check"><input data-crit type="checkbox" '+(roll.isCritical?"checked":"")+'> Критическое попадание</label><p class="ddm-small">Урон применяется штатной системой. Это окно не уменьшает ОЗ повторно.</p>');
+    bindGoalSelect(panel,()=>part,profile,attack.intent);
     const v=await dialog("CombatModuleDDM · расчёт ранения",panel,[{action:"calculate",label:"Рассчитать",default:true,callback:()=>({damage:Number(panel.querySelector("[data-damage]").value),type:panel.querySelector("[data-type]").value,intent:panel.querySelector("[data-intent]").value,hit:panel.querySelector("[data-hit]").checked,critical:panel.querySelector("[data-crit]").checked,maxHP:Number(panel.querySelector("[data-hp]").value),margin:Number(panel.querySelector("[data-roll]").value)-Number(panel.querySelector("[data-ac]").value)})},{action:"cancel",label:"Отмена",callback:()=>null}]);
     if(!v||typeof v!=="object")return;
     if(panel.querySelector("[data-damage]").value.trim()===""||v.damage<0||v.maxHP<=0){ui.notifications.warn("Укажите нанесённый урон и максимальные ОЗ.");return;}
@@ -279,7 +285,7 @@ async function openDashboard(){
 async function previewProfiles(){
   const panel=node('<label>Тип существа<select data-template>'+options(TYPE_NAMES,"dragon")+'</select></label><div data-preview></div>');
   const select=panel.querySelector("[data-template]"), container=panel.querySelector("[data-preview]");
-  function render(){container.replaceChildren(attackPanel({profile:PROFILES[select.value],target:{name:TYPE_NAMES[select.value]},aimBonus:rules().aim,state:{partId:"",intent:"any",aim:false},gm:true,onChange:()=>{}}));}
+  function render(){container.replaceChildren(attackPanel({profile:PROFILES[select.value],target:{name:TYPE_NAMES[select.value]},aimBonus:rules().aim,state:{partId:"",intent:"any",aim:false},gm:true,library:library(),onChange:()=>{}}));}
   select.onchange=render;render();
   await dialog("CombatModuleDDM · просмотр схем",panel,[{action:"close",label:"Закрыть",default:true}],{width:680});
 }
@@ -314,11 +320,26 @@ async function editAnatomy(actor){
   function render(){
     sel.innerHTML=groupedOptions(parts,selected);
     const p=parts.find(x=>x.id===selected);
-    if(!p){detail.innerHTML="<p>Добавьте часть тела.</p>";redrawMap();return;}
+    if(!p){mat.onchange=null;detail.innerHTML="<p>Добавьте часть тела.</p>";redrawMap();return;}
     const custom=customWounds();
-    // Show custom definitions and any explicitly assigned standard entries.
-    const defs=library().filter(w=>custom.some(c=>c.id===w.id)||(p.wounds??[]).includes(w.id));
-    detail.innerHTML='<label>Название<input data-name value="'+E(p.name)+'"></label><label>Категория<select data-group>'+options(GROUPS,p.group)+'</select></label><div class="ddm-fields"><label>Штраф<input data-penalty type="number" min="0" max="20" value="'+E(p.penalty)+'"></label><label>Вес выпадения<input data-weight type="number" min="0" value="'+E(p.weight)+'"></label></div><label class="ddm-check"><input type="checkbox" data-hidden '+(p.hidden?"checked":"")+'> Скрыть от игроков</label><label class="ddm-check"><input type="checkbox" data-immune '+(p.immune?"checked":"")+'> Нельзя ранить</label><label class="ddm-check"><input type="checkbox" data-inherit '+(p.inherit!==false?"checked":"")+'> Наследовать стандартные ранения</label><label>Особые ранения (Ctrl + клик для нескольких)<select data-wounds multiple size="4">'+defs.map(w=>'<option value="'+E(w.id)+'" '+((p.wounds??[]).includes(w.id)?"selected":"")+'>'+E(w.name)+" · "+formatTier(w.tier)+'</option>').join("")+'</select></label>';
+    const all=library();
+    const defsFor=(group,material,assigned)=>all.filter(w=>assigned.includes(w.id)||(
+      zoneIntents({group}).includes(w.intent)&&(custom.some(c=>c.id===w.id)||(
+        (w.groups.includes(group)||w.groups.includes("any"))&&(w.materials.includes(material)||w.materials.includes("any"))
+      ))
+    ));
+    const assigned=assignmentIds(all,p);
+    const defs=defsFor(p.group,mat.value,assigned);
+    detail.innerHTML='<label>Название<input data-name value="'+E(p.name)+'"></label><label>Категория<select data-group>'+options(GROUPS,p.group)+'</select></label><div class="ddm-small" data-zone-goals></div><div class="ddm-fields"><label>Штраф<input data-penalty type="number" min="0" max="20" value="'+E(p.penalty)+'"></label><label>Вес выпадения<input data-weight type="number" min="0" value="'+E(p.weight)+'"></label></div><label class="ddm-check"><input type="checkbox" data-hidden '+(p.hidden?"checked":"")+'> Скрыть от игроков</label><label class="ddm-check"><input type="checkbox" data-immune '+(p.immune?"checked":"")+'> Нельзя ранить</label><label class="ddm-check"><input type="checkbox" data-inherit '+(p.inherit!==false?"checked":"")+'> Наследовать стандартные ранения</label><label>Особые ранения (Ctrl + клик для нескольких)<select data-wounds multiple size="4">'+defs.map(w=>'<option value="'+E(w.id)+'" '+(assigned.includes(w.id)?"selected":"")+'>'+E(w.name)+" · "+formatTier(w.tier)+'</option>').join("")+'</select></label>';
+    const group=detail.querySelector("[data-group]"), goals=detail.querySelector("[data-zone-goals]");
+    function showGoals(){goals.textContent="Допустимые эффекты: "+zoneIntents({group:group.value}).map(k=>INTENTS[k]).join(" · ");}
+    function refreshAssignments(){
+      const select=detail.querySelector("[data-wounds]");
+      const assigned=[...select.selectedOptions].map(o=>o.value);
+      select.innerHTML=defsFor(group.value,mat.value,assigned).map(w=>'<option value="'+E(w.id)+'" '+(assigned.includes(w.id)?"selected":"")+'>'+E(w.name)+" · "+formatTier(w.tier)+'</option>').join("");
+      showGoals();
+    }
+    group.onchange=refreshAssignments;mat.onchange=refreshAssignments;showGoals();
     redrawMap();
   }
   sel.onchange=()=>{saveFields();selected=sel.value;render();};
@@ -352,11 +373,22 @@ async function areaDialog(){
   }
   ui.notifications.info("Обработано целей с ранением: "+count);
 }
+function bindGoalSelect(panel,getPart,profile,initial="any"){
+  const type=panel.querySelector("[data-type]"), select=panel.querySelector("[data-intent]");
+  function refresh(preferred=select.value){
+    const goals=goalsFor({library:library(),part:getPart(),material:profile.material,types:[type.value]});
+    select.innerHTML=options({any:INTENTS.any,...goals},preferred in goals?preferred:"any");
+  }
+  type.addEventListener("change",()=>refresh());
+  panel.querySelector("[data-part]")?.addEventListener("change",()=>refresh("any"));
+  refresh(initial);
+}
 async function manualWound(actor){
   if(!checkedGM())return;
   const profile=profileFor(actor),parts=profile.parts.filter(p=>!p.immune);
   if(!parts.length)return;
-  const panel=node('<label>Часть тела<select data-part>'+groupedOptions(parts,parts[0].id)+'</select></label><label>Степень<select data-tier>'+options({1:"Лёгкое",2:"Среднее",3:"Тяжёлое"},1)+'</select></label><label>Тип урона<select data-type>'+options(DAMAGE_TYPES,"bludgeoning")+'</select></label><label>Намерение<select data-intent>'+options(INTENTS,"any")+'</select></label>');
+  const panel=node('<label>Часть тела<select data-part>'+groupedOptions(parts,parts[0].id)+'</select></label><label>Степень<select data-tier>'+options({1:"Лёгкое",2:"Среднее",3:"Тяжёлое"},1)+'</select></label><label>Тип урона<select data-type>'+options(DAMAGE_TYPES,"bludgeoning")+'</select></label><label>Намерение<select data-intent>'+options({any:INTENTS.any},"any")+'</select></label>');
+  bindGoalSelect(panel,()=>parts.find(p=>p.id===panel.querySelector("[data-part]").value),profile);
   const val=await dialog("CombatModuleDDM · ручное ранение",panel,[{action:"apply",label:"Выбрать ранение",default:true,callback:()=>({part:panel.querySelector("[data-part]").value,tier:Number(panel.querySelector("[data-tier]").value),type:panel.querySelector("[data-type]").value,intent:panel.querySelector("[data-intent]").value})},{action:"cancel",label:"Отмена",callback:()=>null}],{width:420});
   if(!val||typeof val!=="object")return;
   const part=parts.find(p=>p.id===val.part);
@@ -403,14 +435,14 @@ async function editLibrary(){
     panel.querySelector("[data-page]").textContent=(page+1)+" / "+pages;
     panel.querySelector("[data-prev]").disabled=page===0;
     panel.querySelector("[data-next-page]").disabled=page>=pages-1;
-    list.innerHTML='<div class="ddm-small">Найдено '+entries.length+'</div>'+entries.slice(page*pageSize,(page+1)*pageSize).map(w=>'<div class="ddm-library-row"><div><b>'+E(w.name)+'</b><small>'+E(w.id)+' · '+E(formatTier(w.tier))+' · '+E(w.groups.map(g=>GROUPS[g]??g).join(", "))+'</small><div class="ddm-catalog-effect">'+E(w.immediate)+'<br>'+E(w.persistent)+'</div></div><button type="button" data-edit="'+E(w.id)+'" title="Редактировать"><i class="fa-solid fa-pen"></i></button>'+(custom.some(c=>c.id===w.id)?'<button type="button" data-delete="'+E(w.id)+'" title="Сбросить / удалить"><i class="fa-solid fa-trash"></i></button>':'')+'</div>').join("");
+    list.innerHTML='<div class="ddm-small">Найдено '+entries.length+'</div>'+entries.slice(page*pageSize,(page+1)*pageSize).map(w=>'<div class="ddm-library-row"><div><b>'+E(w.name)+'</b><small>'+E(formatTier(w.tier))+' · '+E(w.groups.map(g=>GROUPS[g]??g).join(", "))+' · '+E(INTENTS[w.intent]??w.intent)+'</small><div class="ddm-catalog-effect">'+E(w.immediate)+'<br>'+E(w.persistent)+'</div></div><button type="button" data-edit="'+E(w.id)+'" title="Редактировать"><i class="fa-solid fa-pen"></i></button>'+(custom.some(c=>c.id===w.id)?'<button type="button" data-delete="'+E(w.id)+'" title="Сбросить / удалить"><i class="fa-solid fa-trash"></i></button>':'')+'</div>').join("");
     for(const b of list.querySelectorAll("[data-edit]"))b.onclick=safe(()=>editOne(entries.find(x=>x.id===b.dataset.edit)));
     for(const b of list.querySelectorAll("[data-delete]"))b.onclick=()=>{const i=custom.findIndex(w=>w.id===b.dataset.delete);if(i>=0)custom.splice(i,1);render();};
   }
   async function editOne(w){
     const d=w??{id:foundry.utils.randomID(),name:"Новое ранение",tier:1,groups:["core"],types:["any"],materials:["any"],intent:"suppress",weight:50,immediate:"",persistent:"",changes:[],next:""};
     const multi=(items,selected)=>Object.entries(items).map(([k,v])=>'<option value="'+E(k)+'" '+(selected.includes(k)?"selected":"")+'>'+E(v)+'</option>').join("");
-    const p=node('<label>ID<input value="'+E(d.id)+'" readonly></label><label>Название<input data-name value="'+E(d.name)+'"></label><div class="ddm-fields"><label>Степень<select data-tier>'+options({1:"Лёгкое",2:"Среднее",3:"Тяжёлое"},d.tier)+'</select></label><label>Вес<input data-weight type="number" min="0" value="'+E(d.weight)+'"></label><label>Категория<select data-intent>'+options(INTENTS,d.intent)+'</select></label><label>Следующее ранение (ID)<input data-next value="'+E(d.next)+'"></label><label>Части тела<select data-groups multiple size="5">'+multi({any:"Любая",...GROUPS},d.groups)+'</select></label><label>Типы урона<select data-types multiple size="5">'+multi({any:"Любой",...DAMAGE_TYPES},d.types)+'</select></label><label>Анатомия<select data-materials multiple size="5">'+multi({any:"Любая",...MATERIALS},d.materials)+'</select></label></div><label>Немедленный эффект<textarea data-immediate rows="2">'+E(d.immediate)+'</textarea></label><label>Эффект до лечения<textarea data-persistent rows="3">'+E(d.persistent)+'</textarea></label><label>Автоматические изменения скорости<select data-movement>'+options({preserve:"Как в записи",none:"Нет",walk5:"Ходьба −5",walk10:"Ходьба −10",walk15:"Ходьба −15",fly5:"Полёт −5",fly15:"Полёт −15",fly0:"Полёт 0"},"preserve")+'</select></label>');
+    const p=node('<label>ID<input value="'+E(d.id)+'" readonly></label><label>Название<input data-name value="'+E(d.name)+'"></label><div class="ddm-fields"><label>Степень<select data-tier>'+options({1:"Лёгкое",2:"Среднее",3:"Тяжёлое"},d.tier)+'</select></label><label>Вес<input data-weight type="number" min="0" value="'+E(d.weight)+'"></label><label>Категория<select data-intent>'+options(Object.fromEntries(Object.entries(INTENTS).filter(([k])=>k!=="any")),d.intent)+'</select></label><label>Следующее ранение (ID)<input data-next value="'+E(d.next)+'"></label><label>Части тела<select data-groups multiple size="5">'+multi({any:"Любая",...GROUPS},d.groups)+'</select></label><label>Типы урона<select data-types multiple size="5">'+multi({any:"Любой",...DAMAGE_TYPES},d.types)+'</select></label><label>Анатомия<select data-materials multiple size="5">'+multi({any:"Любая",...MATERIALS},d.materials)+'</select></label></div><label>Немедленный эффект<textarea data-immediate rows="2">'+E(d.immediate)+'</textarea></label><label>Эффект до лечения<textarea data-persistent rows="3">'+E(d.persistent)+'</textarea></label><label>Автоматические изменения скорости<select data-movement>'+options({preserve:"Как в записи",none:"Нет",walk5:"Ходьба −5",walk10:"Ходьба −10",walk15:"Ходьба −15",fly5:"Полёт −5",fly15:"Полёт −15",fly0:"Полёт 0"},"preserve")+'</select></label>');
     const val=await dialog("CombatModuleDDM · ранение",p,[{action:"save",label:"Сохранить запись",default:true,callback:()=>{
       const value=k=>p.querySelector("[data-"+k+"]").value, arr=k=>[...p.querySelector("[data-"+k+"]").selectedOptions].map(o=>o.value);
       let changes=d.changes??[],m=value("movement");
@@ -419,6 +451,7 @@ async function editLibrary(){
     }},{action:"cancel",label:"Отмена",callback:()=>null}],{width:620});
     if(!val||typeof val!=="object")return;
     if(!val.name||!val.groups.length||!val.types.length||!val.materials.length){ui.notifications.warn("Нужны название, части тела, типы урона и анатомия.");return;}
+    if(!val.groups.includes("any")&&val.groups.some(group=>!zoneIntents({group}).includes(val.intent))){ui.notifications.warn("Эффект не подходит одной из выбранных анатомических зон. Выберите совместимую категорию.");return;}
     const i=custom.findIndex(x=>x.id===val.id);if(i>=0)custom[i]=val;else custom.push(val);render();
   }
   const resetPage=()=>{page=0;render();};

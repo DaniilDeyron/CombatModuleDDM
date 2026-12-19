@@ -85,3 +85,6 @@
 .ddm-notice-wound strong{display:block;font-size:14px;margin-bottom:5px}
 .ddm-notice-wound p{margin:3px 0;font-size:12px}
 .ddm-damage-summary{margin:7px 0;padding:7px;background:var(--ddm-panel);border-radius:5px;border:1px solid var(--ddm-border)}
+.ddm-tactic[hidden],.ddm-tactic [hidden]{display:none!important}
+.ddm-fixed-intent{padding:4px 7px;font-size:12px;color:var(--ddm-muted);border-left:2px solid var(--ddm-accent)}
+.ddm-map-tip{min-height:2.8em}
