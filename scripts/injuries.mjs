@@ -89,7 +89,7 @@ function chain(id,group,intent,types,names,{materials=["organic"],weight=60}={})
   if(!zoneIntents({group}).includes(intent))throw new Error("Invalid injury category: "+id);
   names.forEach((name,i)=>{
     const tier=i+1, [immediate,persistent]=localEffects(group,intent,tier);
-    LIBRARY.push({id:id+"-"+tier,name,groups:[group],types:[...types],materials:[...materials],tier,intent,weight,immediate,persistent:persistent||"Нет дополнительного длительного штрафа.",changes:movement(group,tier,intent),next:tier<3?id+"-"+(tier+1):""});
+    LIBRARY.push({id:id+"-"+tier,name,groups:[group],types:[...types],materials:[...materials],tier,intent,weight,automationMode:"category",immediate,persistent:persistent||"Нет дополнительного длительного штрафа.",changes:movement(group,tier,intent),next:tier<3?id+"-"+(tier+1):""});
   });
 }
 // Physical wounds: real names, grouped by anatomy, with alternate chains where appropriate.

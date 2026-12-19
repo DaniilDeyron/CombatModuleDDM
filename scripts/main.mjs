@@ -1,6 +1,7 @@
 import {profileFor,creatureType,PROFILES,TYPE_NAMES,GROUPS,MATERIALS,visibleParts,weighted} from "./anatomy.mjs";
 import {DEFAULTS,TIERS,INTENTS,DAMAGE_TYPES,LIBRARY,libraryWith,eligible,score,propose,goalsFor,zoneIntents,assignmentIds} from "./rules.mjs";
 import {E,node,options,dialog,anatomySvg,attackPanel,groupedOptions} from "./ui.mjs";
+import {preset,makeRuntime,applyImmediate,registerAutomation,bindingsFor,classifyActivity} from "./automation.mjs";
 import {attackForDamage,linkedAttack,originFromConfig,estimateDamage,hitFromRoll,rollType} from "./damage.mjs";
 const ID="combatmoduleddm";
 const stateByConfig=new WeakMap(), seen=new WeakSet(), busy=new Set();
@@ -9,6 +10,12 @@ const setting=key=>game.settings.get(ID,key);
 function rules(){return {...DEFAULTS,...setting("rules")};}
 function customWounds(){return setting("customWounds")?.entries??[];}
 function library(){return libraryWith(customWounds());}
+function resolveAutomation(data){
+  const def=library().find(w=>w.id===data.id);
+  if(!def||def.automationMode!=="category")return null;
+  return def;
+}
+
 function checkedGM(){if(!game.user.isGM){ui.notifications.warn("Эта функция доступна только мастеру.");return false;}return true;}
 function safe(fn){return (...args)=>Promise.resolve().then(()=>fn(...args)).catch(err=>{console.error(ID,err);ui.notifications.error("CombatModuleDDM: "+(err.message??err));});}
 function selectedActor(){
@@ -47,8 +54,8 @@ Hooks.once("init",()=>{
 });
 Hooks.once("ready",()=>{
   if(game.system.id!=="dnd5e")return;
-  game.modules.get(ID).api={open:safe(openDashboard),editAnatomy:safe(editAnatomy),openWounds:safe(openWounds),area:safe(areaDialog),score,profiles:PROFILES};
-  console.info(ID,"0.3.1 ready · dnd5e",game.system.version);
+  game.modules.get(ID).api={open:safe(openDashboard),editAnatomy:safe(editAnatomy),openWounds:safe(openWounds),editBindings:safe(editBindings),area:safe(areaDialog),score,profiles:PROFILES};
+  console.info(ID,"0.4.0 ready · dnd5e",game.system.version);
 });
 Hooks.on("getSceneControlButtons",controls=>{
   if(game.system.id!=="dnd5e")return;
@@ -64,6 +71,7 @@ Hooks.on("getHeaderControlsActorSheetV2",(app,controls)=>{
   const actor=app.actor??app.document;
   if(!actor||actor.documentName!=="Actor"||(!game.user.isGM&&!actor.isOwner))return;
   if(!controls.some(c=>c.action==="ddm-wounds"))controls.push({action:"ddm-wounds",icon:"fa-solid fa-heart-pulse",label:"CombatModuleDDM · Ранения",onClick:safe(()=>openWounds(actor))});
+  if(game.user.isGM&&!controls.some(c=>c.action==="ddm-bindings"))controls.push({action:"ddm-bindings",icon:"fa-solid fa-link",label:"CombatModuleDDM · Привязки действий",onClick:safe(()=>editBindings(actor))});
   if(game.user.isGM&&!controls.some(c=>c.action==="ddm-anatomy"))controls.push({action:"ddm-anatomy",icon:"fa-solid fa-person",label:"CombatModuleDDM · Анатомия",onClick:safe(()=>editAnatomy(actor))});
 });
 /** Extend the system's own AttackRollConfigurationDialog instead of intercepting item use or rolling separate dice. */
@@ -128,6 +136,7 @@ function primaryGM(){
   const active=game.users?.activeGM??[...(game.users??[])].filter(u=>u.isGM&&u.active).sort((a,b)=>a.id.localeCompare(b.id))[0];
   return !active||active.id===game.user.id;
 }
+registerAutomation({profileFor,resolve:resolveAutomation,primaryGM,enabled:()=>game.system.id==="dnd5e"&&rules().enabled});
 Hooks.on("createChatMessage",(message,options,userId)=>{
   const data=message.getFlag(ID,"attack");
   if(userId===game.user.id&&data?.aim&&data.turnKey&&data.attackerUuid){
@@ -178,12 +187,22 @@ async function applyWound(actor,part,wound,sourceId=""){
   const old=partWound(actor,part.id), rule=rules(), tier=wound.tier;
   if(old?.getFlag(ID,"wound")?.tier>=tier)return false;
   const data={id:wound.id,name:wound.name,tier,partId:part.id,partName:part.name,immediate:wound.immediate,persistent:wound.persistent,next:wound.next??"",progress:0,days:rule.days[tier-1],medicine:rule.medicine[tier-1],stabilized:false,sourceId};
+  data.group=part.group;data.intent=wound.intent;
+  if(wound.automationMode==="category"){
+    data.automation=preset(part.group,wound.intent,tier);
+    data.runtime=makeRuntime(actor,data.automation);
+  }else data.automation={rolls:[],blocks:[],immediate:[]};
   // Calculate movement changes with the old modifier removed, if possible; old effects are replaced.
   const recovery=old?.toObject();
   if(old)await old.delete();
+  let created;
   try{
-    await actor.createEmbeddedDocuments("ActiveEffect",[{name:part.name+" — "+wound.name,img:"icons/svg/blood.svg",description:"",changes:allowedChanges(actor,wound.changes),disabled:false,flags:{[ID]:{wound:data}}}]);
+    [created]=await actor.createEmbeddedDocuments("ActiveEffect",[{name:part.name+" — "+wound.name,img:"icons/svg/blood.svg",description:"",changes:allowedChanges(actor,wound.changes),disabled:false,flags:{[ID]:{wound:data}}}]);
   }catch(err){if(old)await actor.createEmbeddedDocuments("ActiveEffect",[recovery]).catch(console.error);throw err;}
+  // The wound is already committed. A failed one-off system action must not
+  // cause a duplicate wound if the same damage card is reviewed again.
+  try{await applyImmediate(actor,created,profileFor(actor),{notify:m=>ui.notifications.warn(m)});}
+  catch(err){console.error(ID,"Immediate wound consequence",err);ui.notifications.warn("CombatModuleDDM: ранение наложено; проверьте немедленные последствия.");}
   return true;
 }
 async function reviewDamage(message,attackMessage){
@@ -260,10 +279,42 @@ async function chooseWound(actor,profile,part,type,intent,result,sourceId="",con
 }
 async function openDashboard(){
   const actor=selectedActor(), target=currentTarget();
-  const panel=node('<div class="ddm-dashboard-hero"><i class="fa-solid fa-crosshairs"></i><div><h2>CombatModuleDDM</h2><p>Тактические атаки и ранения</p></div></div><div class="ddm-dashboard-info"><span>Выбранный персонаж</span><strong>'+E(actor?.name??"Нет")+'</strong><span>Цель на сцене</span><strong>'+E(target?.name??"Нет")+'</strong></div><div class="ddm-actions"><button type="button" data-open="wounds"><i class="fa-solid fa-heart-pulse"></i><span>Ранения персонажа</span></button>'+(game.user.isGM?'<button type="button" data-open="anatomy"><i class="fa-solid fa-person"></i><span>Редактор анатомии</span></button><button type="button" data-open="area"><i class="fa-solid fa-burst"></i><span>Массовое ранение</span></button><button type="button" data-open="library"><i class="fa-solid fa-book"></i><span>Каталог эффектов</span></button><button type="button" data-open="rules"><i class="fa-solid fa-gear"></i><span>Правила и баланс</span></button><button type="button" data-open="test"><i class="fa-solid fa-crosshairs"></i><span>Просмотр макетов</span></button>':'')+'</div><p class="ddm-small">Для прицельной атаки назначьте одну цель (T) и нажмите штатную кнопку атаки. Быстрые броски обходят меню.</p>');
-  const actions={wounds:()=>openWounds(actor??target?.actor),anatomy:()=>editAnatomy(target?.actor??actor),area:areaDialog,library:editLibrary,rules:editRules,test:previewProfiles};
+  const panel=node('<div class="ddm-dashboard-hero"><i class="fa-solid fa-crosshairs"></i><div><h2>CombatModuleDDM</h2><p>Тактические атаки и ранения</p></div></div><div class="ddm-dashboard-info"><span>Выбранный персонаж</span><strong>'+E(actor?.name??"Нет")+'</strong><span>Цель на сцене</span><strong>'+E(target?.name??"Нет")+'</strong></div><div class="ddm-actions"><button type="button" data-open="wounds"><i class="fa-solid fa-heart-pulse"></i><span>Ранения персонажа</span></button>'+(game.user.isGM?'<button type="button" data-open="anatomy"><i class="fa-solid fa-person"></i><span>Редактор анатомии</span></button><button type="button" data-open="bindings"><i class="fa-solid fa-link"></i><span>Привязки действий</span></button><button type="button" data-open="area"><i class="fa-solid fa-burst"></i><span>Массовое ранение</span></button><button type="button" data-open="library"><i class="fa-solid fa-book"></i><span>Каталог эффектов</span></button><button type="button" data-open="rules"><i class="fa-solid fa-gear"></i><span>Правила и баланс</span></button><button type="button" data-open="test"><i class="fa-solid fa-crosshairs"></i><span>Просмотр макетов</span></button>':'')+'</div><p class="ddm-small">Для прицельной атаки назначьте одну цель (T) и нажмите штатную кнопку атаки. Быстрые броски обходят меню.</p>');
+  const actions={wounds:()=>openWounds(actor??target?.actor),anatomy:()=>editAnatomy(target?.actor??actor),bindings:()=>editBindings(target?.actor??actor),area:areaDialog,library:editLibrary,rules:editRules,test:previewProfiles};
   for(const b of panel.querySelectorAll("[data-open]"))b.onclick=safe(()=>actions[b.dataset.open]());
   await dialog("CombatModuleDDM",panel,[{action:"close",label:"Закрыть",default:true}],{width:480});
+}
+async function editBindings(actor){
+  if(!checkedGM())return;
+  if(!actor){ui.notifications.warn("Выберите существо.");return;}
+  const profile=profileFor(actor), draft=JSON.parse(JSON.stringify(bindingsFor(actor))), entries=[];
+  for(const item of [...(actor.items??[])]){
+    const acts=Array.from(item.system?.activities?.values?.()??item.system?.activities??[]);
+    if(!acts.length&&!["weapon","equipment"].includes(item.type))continue;
+    entries.push({key:item.id+":*",name:item.name+" · весь предмет",item,activity:null});
+    for(const activity of acts)entries.push({key:item.id+":"+activity.id,name:item.name+" · "+(activity.name??"Действие"),item,activity});
+  }
+  if(!entries.length){ui.notifications.info("У существа нет предметов и действий.");return;}
+  const panel=node('<div class="ddm-editor-head"><img src="'+E(actor.img??"")+'"><div><b>'+E(actor.name)+'</b><span>Анатомия действий</span></div></div><label>Предмет или действие<select data-entry>'+entries.map(e=>'<option value="'+E(e.key)+'">'+E(e.name)+'</option>').join("")+'</select></label><label class="ddm-check"><input type="checkbox" data-auto> Автоматически / наследовать предмет</label><label>Используемые части тела<select multiple size="8" data-parts></select></label><p class="ddm-small" data-hint></p><p class="ddm-small">Отметьте все части тела, необходимые для действия (Ctrl + клик). Привязка всего предмета действует на его способности, если у конкретного действия нет своей. Пустой явный список означает: действие не зависит от конкретной зоны.</p>');
+  const entry=panel.querySelector("[data-entry]"),auto=panel.querySelector("[data-auto]"),zones=panel.querySelector("[data-parts]"),hint=panel.querySelector("[data-hint]");
+  let selected=entries[0].key;
+  function persist(){
+    draft[selected]=auto.checked?null:[...zones.selectedOptions].map(o=>o.value);
+  }
+  function render(){
+    const e=entries.find(x=>x.key===selected),explicit=Array.isArray(draft[selected]);
+    auto.checked=!explicit;
+    zones.innerHTML=groupedOptions(profile.parts,"");
+    for(const o of zones.options)o.selected=explicit&&draft[selected].includes(o.value);
+    zones.disabled=!explicit;
+    const detected=classifyActivity(e.activity??{id:"*",item:e.item},actor,profile);
+    hint.textContent="Автоопределение: "+([...detected.ids.map(id=>profile.parts.find(p=>p.id===id)?.name??id),...detected.groups.map(g=>GROUPS[g]??g)].join(", ")||"не определено");
+  }
+  entry.onchange=()=>{persist();selected=entry.value;render();};
+  auto.onchange=()=>{zones.disabled=auto.checked;};
+  render();
+  const val=await dialog("CombatModuleDDM · привязки действий",panel,[{action:"save",label:"Сохранить",default:true,callback:()=>{persist();return draft;}},{action:"cancel",label:"Отмена",callback:()=>null}],{width:540});
+  if(val&&typeof val==="object"){await actor.setFlag(ID,"actionBindings",val);ui.notifications.info("Привязки сохранены.");}
 }
 async function previewProfiles(){
   const panel=node('<label>Тип существа<select data-template>'+options(TYPE_NAMES,"dragon")+'</select></label><div data-preview></div>');
@@ -425,12 +476,12 @@ async function editLibrary(){
   async function editOne(w){
     const d=w??{id:foundry.utils.randomID(),name:"Новое ранение",tier:1,groups:["core"],types:["any"],materials:["any"],intent:"suppress",weight:50,immediate:"",persistent:"",changes:[],next:""};
     const multi=(items,selected)=>Object.entries(items).map(([k,v])=>'<option value="'+E(k)+'" '+(selected.includes(k)?"selected":"")+'>'+E(v)+'</option>').join("");
-    const p=node('<label>ID<input value="'+E(d.id)+'" readonly></label><label>Название<input data-name value="'+E(d.name)+'"></label><div class="ddm-fields"><label>Степень<select data-tier>'+options({1:"Лёгкое",2:"Среднее",3:"Тяжёлое"},d.tier)+'</select></label><label>Вес<input data-weight type="number" min="0" value="'+E(d.weight)+'"></label><label>Категория<select data-intent>'+options(Object.fromEntries(Object.entries(INTENTS).filter(([k])=>k!=="any")),d.intent)+'</select></label><label>Следующее ранение (ID)<input data-next value="'+E(d.next)+'"></label><label>Части тела<select data-groups multiple size="5">'+multi({any:"Любая",...GROUPS},d.groups)+'</select></label><label>Типы урона<select data-types multiple size="5">'+multi({any:"Любой",...DAMAGE_TYPES},d.types)+'</select></label><label>Анатомия<select data-materials multiple size="5">'+multi({any:"Любая",...MATERIALS},d.materials)+'</select></label></div><label>Немедленный эффект<textarea data-immediate rows="2">'+E(d.immediate)+'</textarea></label><label>Эффект до лечения<textarea data-persistent rows="3">'+E(d.persistent)+'</textarea></label><label>Автоматические изменения скорости<select data-movement>'+options({preserve:"Как в записи",none:"Нет",walk5:"Ходьба −5",walk10:"Ходьба −10",walk15:"Ходьба −15",fly5:"Полёт −5",fly15:"Полёт −15",fly0:"Полёт 0"},"preserve")+'</select></label>');
+    const p=node('<label>ID<input value="'+E(d.id)+'" readonly></label><label>Название<input data-name value="'+E(d.name)+'"></label><div class="ddm-fields"><label>Степень<select data-tier>'+options({1:"Лёгкое",2:"Среднее",3:"Тяжёлое"},d.tier)+'</select></label><label>Вес<input data-weight type="number" min="0" value="'+E(d.weight)+'"></label><label>Категория<select data-intent>'+options(Object.fromEntries(Object.entries(INTENTS).filter(([k])=>k!=="any")),d.intent)+'</select></label><label>Следующее ранение (ID)<input data-next value="'+E(d.next)+'"></label><label>Части тела<select data-groups multiple size="5">'+multi({any:"Любая",...GROUPS},d.groups)+'</select></label><label>Типы урона<select data-types multiple size="5">'+multi({any:"Любой",...DAMAGE_TYPES},d.types)+'</select></label><label>Анатомия<select data-materials multiple size="5">'+multi({any:"Любая",...MATERIALS},d.materials)+'</select></label></div><label>Немедленный эффект<textarea data-immediate rows="2">'+E(d.immediate)+'</textarea></label><label>Эффект до лечения<textarea data-persistent rows="3">'+E(d.persistent)+'</textarea></label><label>Автоматизация штрафов<select data-automation>'+options({category:"По категории и тяжести",none:"Только изменения Active Effect"},d.automationMode??"none")+'</select></label><label>Автоматические изменения скорости<select data-movement>'+options({preserve:"Как в записи",none:"Нет",walk5:"Ходьба −5",walk10:"Ходьба −10",walk15:"Ходьба −15",fly5:"Полёт −5",fly15:"Полёт −15",fly0:"Полёт 0"},"preserve")+'</select></label>');
     const val=await dialog("CombatModuleDDM · ранение",p,[{action:"save",label:"Сохранить запись",default:true,callback:()=>{
       const value=k=>p.querySelector("[data-"+k+"]").value, arr=k=>[...p.querySelector("[data-"+k+"]").selectedOptions].map(o=>o.value);
       let changes=d.changes??[],m=value("movement");
       if(m==="none")changes=[];else if(m!=="preserve"){const [,key,amount]=m.match(/^(walk|fly)(\d+)$/);changes=[{key:"system.attributes.movement."+key,mode:m==="fly0"?5:2,value:String(-Number(amount)),priority:20}];}
-      return {...d,name:value("name").trim(),tier:Number(value("tier")),weight:Math.max(0,Number(value("weight"))||0),intent:value("intent"),next:value("next").trim(),groups:arr("groups"),types:arr("types"),materials:arr("materials"),immediate:value("immediate"),persistent:value("persistent"),changes};
+      return {...d,name:value("name").trim(),tier:Number(value("tier")),weight:Math.max(0,Number(value("weight"))||0),intent:value("intent"),next:value("next").trim(),groups:arr("groups"),types:arr("types"),materials:arr("materials"),immediate:value("immediate"),persistent:value("persistent"),automationMode:value("automation"),changes};
     }},{action:"cancel",label:"Отмена",callback:()=>null}],{width:620});
     if(!val||typeof val!=="object")return;
     if(!val.name||!val.groups.length||!val.types.length||!val.materials.length){ui.notifications.warn("Нужны название, части тела, типы урона и анатомия.");return;}

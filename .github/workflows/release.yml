@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Test rules and damage calculation
-        run: node --test tests/rules.test.mjs tests/damage.test.mjs
+        run: node --test tests/rules.test.mjs tests/damage.test.mjs tests/automation.test.mjs
       - name: Build release assets
         run: python3 tools/build_release.py --release --out release-assets
       - name: Create tagged release with manifest and ZIP

@@ -2,7 +2,7 @@
   "id": "combatmoduleddm",
   "title": "CombatModuleDDM",
   "description": "Тактические прицельные атаки, анатомия и ранения для D&D 5e.",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "authors": [
     {
       "name": "DDM"
@@ -33,5 +33,5 @@
   ],
   "url": "https://github.com/DaniilDeyron/CombatModuleDDM",
   "manifest": "https://raw.githubusercontent.com/DaniilDeyron/CombatModuleDDM/main/module.json",
-  "download": "https://raw.githubusercontent.com/DaniilDeyron/CombatModuleDDM/main/dist/CombatModuleDDM-v0.3.1.zip"
+  "download": "https://raw.githubusercontent.com/DaniilDeyron/CombatModuleDDM/main/dist/CombatModuleDDM-v0.4.0.zip"
 }
