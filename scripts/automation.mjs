@@ -33,7 +33,10 @@ export function preset(group,intent,tier){
     case "vision":
       roll("skill","perception","disadvantage");
       roll("attack","all","disadvantage",tier===1?"once":"persistent");
-      if(tier===3)now("status",{id:"blinded",when:"nextEnd"});
+      if(tier===3){
+        now("status",{id:"blinded",when:"nextEnd"});
+        for(const penalty of rolls)penalty.blockedByImmunity="blinded";
+      }
       break;
     case "concentration":
       roll("concentration","all","disadvantage",tier===1?"once":"persistent");
@@ -124,6 +127,19 @@ function specOf(data,resolve){
   if(!def||def.automationMode==="none")return null;
   return preset(data.group??def.groups[0],def.intent,data.tier);
 }
+function rollImmunity(rule,data,spec){
+  if(rule.blockedByImmunity)return rule.blockedByImmunity;
+  // v0.4.0 already stored this preset on the wound. Honor the link on
+  // existing wounds without rewriting effects or replaying the status.
+  if(data.intent==="vision"&&data.tier===3&&rule.mode==="disadvantage"&&
+    (rule.test==="attack"&&rule.scope==="all"||rule.test==="skill"&&rule.scope==="perception")&&
+    spec.immediate?.some(a=>a.kind==="status"&&a.value?.id==="blinded"))return "blinded";
+  return null;
+}
+export function skippedWoundConditions(actor,spec){
+  const ids=(spec?.immediate??[]).map(a=>a.kind==="prone"?"prone":a.kind==="status"?a.value?.id:null);
+  return [...new Set(ids.filter(id=>id&&immune(actor,id)))];
+}
 
 /** Prefer precise actor-level links. The fallback recognizes obvious named
  * monster attacks without guessing which hand is holding a weapon. */
@@ -209,6 +225,8 @@ export function rollPlan(records,context,resolve,env=clock()){
     for(const r of spec.rolls??[]){
       const testMatches=r.test===context.kind||r.test==="skill"&&r.scope==="grip"&&["ability","tool"].includes(context.kind);
       if(!testMatches||!enabledWhen(data,r,env)||!scopeMatches(r.scope,data,context))continue;
+      const immunity=rollImmunity(r,data,spec);
+      if(immunity&&immune(context.actor,immunity))continue;
       modes.push(r.mode);
       if(r.when==="once")consume.push({effectId:id,key:r.key});
     }

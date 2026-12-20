@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {PROFILES,profileFor} from "../scripts/anatomy.mjs";
 import {LIBRARY} from "../scripts/rules.mjs";
-import {preset,makeRuntime,makeDeadline,expired,classifyActivity,matchesZone,rollPlan,blockedBy,applyImmediate,registerAutomation} from "../scripts/automation.mjs";
+import {preset,makeRuntime,makeDeadline,expired,classifyActivity,matchesZone,rollPlan,blockedBy,applyImmediate,skippedWoundConditions,registerAutomation} from "../scripts/automation.mjs";
 const ID="combatmoduleddm";
 const profile=PROFILES.humanoid,dragon=PROFILES.dragon;
 const actor={uuid:"Actor.x",name:"Hero",system:{attributes:{movement:{walk:30,fly:0},hp:{value:40}},traits:{ci:{value:new Set()}},details:{type:{value:"humanoid"}}},items:[],effects:[],statuses:new Set(),isOwner:true,getFlag:()=>undefined};
@@ -50,6 +50,42 @@ test("concentration penalties are specific to concentration, not every saving th
   assert.ok(wound.data.automation.immediate.some(x=>x.kind==="endConcentration"));
   assert.equal(rollPlan([wound],ctx("concentration"),null,env()).disadvantage,true);
   assert.equal(rollPlan([wound],ctx("other"),null,env()).disadvantage,false);
+});
+test("blindness immunity suppresses only linked severe vision penalties, including existing wounds",()=>{
+  const target={...actor,system:{...actor.system,traits:{ci:{value:new Set(["blinded"])}}}};
+  const c=(kind,skill)=>({...ctx(kind,null,skill),actor:target});
+  const eye=record("eyes","vision",3);
+  const legacy=structuredClone(eye);
+  for(const r of legacy.data.automation.rolls)delete r.blockedByImmunity;
+  for(const wound of [eye,legacy]){
+    assert.equal(rollPlan([wound],ctx("attack"),null,env()).disadvantage,true);
+    assert.equal(rollPlan([wound],ctx("skill",null,"prc"),null,env()).disadvantage,true);
+    assert.equal(rollPlan([wound],c("attack"),null,env()).disadvantage,false);
+    assert.equal(rollPlan([wound],c("skill","prc"),null,env()).disadvantage,false);
+  }
+  const mild=record("eyes","vision",1), medium=record("eyes","vision",2);
+  assert.equal(rollPlan([mild],c("attack"),null,env()).consume.length,1);
+  assert.equal(rollPlan([medium],c("skill","prc"),null,env()).disadvantage,true);
+  const independent=record("head","disorient",1);
+  assert.equal(rollPlan([eye,independent],c("skill","prc"),null,env()).disadvantage,true);
+});
+test("tested condition immunity skips the status but not independent mobility penalties",async()=>{
+  const calls=[];
+  const target={...actor,system:{...actor.system,traits:{ci:{value:new Set(["blinded","prone"])}}},
+    toggleStatusEffect:async(...v)=>calls.push(v),createEmbeddedDocuments:async(t,docs)=>calls.push(...docs)};
+  const eye=record("eyes","vision",3), knee=record("knee","mobility",3);
+  const apply=(a,r)=>applyImmediate(a,{id:r.id,getFlag:()=>r.data},profile);
+  await apply(target,eye);await apply(target,knee);
+  assert.deepEqual(calls,[]);
+  assert.deepEqual(skippedWoundConditions(target,eye.data.automation),["blinded"]);
+  assert.deepEqual(skippedWoundConditions(target,knee.data.automation),["prone"]);
+  assert.deepEqual(skippedWoundConditions(actor,eye.data.automation),[]);
+  const dash={...ctx("other",{dash:true}),actor:target};
+  assert.equal(blockedBy([knee],dash,null,env()),knee.data);
+  const changes=LIBRARY.find(w=>w.tier===3&&w.groups.includes("knee")&&w.intent==="mobility"&&w.changes.length)?.changes;
+  assert.ok(changes?.some(c=>c.key==="system.attributes.movement.walk"));
+  await apply({...target,system:actor.system},eye);
+  assert.deepEqual(calls.map(c=>c.statuses),[["blinded"]]);
 });
 test("explicit activity links distinguish right and left; unrelated abilities are not blocked",()=>{
   const a={...actor,getFlag:(ns,k)=>k==="actionBindings"?{"sword:atk":["right-hand"],"off:atk":["left-hand"]}:undefined};
@@ -133,6 +169,18 @@ test("integration: native roll penalties, final mode, consume only after roll, d
   const adv={options:{...cfg.rolls[0].options,advantageMode:1},configureModifiers(){}};
   hooks.get("dnd5e.postD20TestRollConfiguration")([adv],cfg,{configure:true});
   assert.equal(adv.options.advantageMode,0);
+  eye.data=record("eyes","vision",3).data;
+  a.system={...actor.system,traits:{ci:{value:new Set()}}};
+  const perception=()=>({subject:a,hookNames:["skill","d20Test"],skill:"prc",rolls:[{parts:["2"],options:{}}]});
+  for(const make of [build,perception]){
+    a.system.traits.ci.value.clear();
+    const normal=make();hooks.get("dnd5e.preRollD20Test")(normal);
+    assert.equal(normal.rolls[0].options.disadvantage,true);
+    a.system.traits.ci.value.add("blinded");
+    const immune=make();hooks.get("dnd5e.preRollD20Test")(immune);
+    assert.equal(immune.rolls[0].options.disadvantage,undefined);
+  }
+  a.system.traits.ci.value.clear();
   effect.disabled=true;cfg=build();hooks.get("dnd5e.preRollD20Test")(cfg);assert.equal(cfg.rolls[0].options.disadvantage,undefined);
 });
 test("integration: automatic bleeding once per turn, stabilization, timed status cleanup",async()=>{

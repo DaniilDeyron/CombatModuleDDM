@@ -1,7 +1,7 @@
 import {profileFor,creatureType,PROFILES,TYPE_NAMES,GROUPS,MATERIALS,visibleParts,weighted} from "./anatomy.mjs";
 import {DEFAULTS,TIERS,INTENTS,DAMAGE_TYPES,LIBRARY,libraryWith,eligible,score,propose,goalsFor,zoneIntents,assignmentIds} from "./rules.mjs";
 import {E,node,options,dialog,anatomySvg,attackPanel,groupedOptions} from "./ui.mjs";
-import {preset,makeRuntime,applyImmediate,registerAutomation,bindingsFor,classifyActivity} from "./automation.mjs";
+import {preset,makeRuntime,applyImmediate,skippedWoundConditions,registerAutomation,bindingsFor,classifyActivity} from "./automation.mjs";
 import {attackForDamage,linkedAttack,originFromConfig,estimateDamage,hitFromRoll,rollType} from "./damage.mjs";
 const ID="combatmoduleddm";
 const stateByConfig=new WeakMap(), seen=new WeakSet(), busy=new Set();
@@ -269,7 +269,14 @@ async function chooseWound(actor,profile,part,type,intent,result,sourceId="",con
   const summaryHead=context.damage?'<div class="ddm-damage-summary"><b>'+E(context.targetName??actor.name)+'</b> · '+E(part.name)+'<br>Бросок урона: '+E(context.damage.raw)+' · '+(context.damage.method==="system"?'после сопротивлений: ':'предварительно: ')+E(context.damage.damage)+' · '+E(DAMAGE_TYPES[type]??type)+'<p class="ddm-small">'+(context.damage.method==="system"?'Штатный расчёт D&D 5e с обычным множителем.':'Нет штатного расчёта: взят бросок урона. Проверьте сопротивления вручную.')+' Урон к ОЗ повторно не применяется.</p></div>':'';
   const panel=node(summaryHead+'<div class="ddm-result"><span>Точность <b>'+result.precision+'</b></span><span>Урон <b>'+result.power+'</b></span><span>ОР <b>'+result.points+'</b></span></div><div class="ddm-wound-tier tier-'+proposal.tier+'">'+E(formatTier(proposal.tier))+' ранение · '+E(part.name)+'</div>'+(proposal.candidates.length?"":'<p class="ddm-small">Нет ранения выбранной категории. Подтвердите альтернативный эффект или отмените.</p>')+'<label>Результат библиотеки<select data-wound>'+candidates.map(w=>'<option value="'+E(w.id)+'" '+(w.id===chosen?.id?"selected":"")+'>'+E(w.name)+'</option>').join("")+'</select></label><div data-summary></div><button type="button" data-reroll><i class="fa-solid fa-dice"></i> Перебросить вариант</button>');
   const select=panel.querySelector("[data-wound]"), summary=panel.querySelector("[data-summary]");
-  function refresh(){const w=candidates.find(x=>x.id===select.value);if(!w)return;summary.innerHTML='<p><strong>Сразу:</strong> '+E(w.immediate)+'</p><p><strong>До лечения:</strong> '+E(w.persistent)+'</p><p class="ddm-small">Лечение: '+rules().days[w.tier-1]+' дн. · Сл Медицины '+rules().medicine[w.tier-1]+'.</p>';}
+  function refresh(){
+    const w=candidates.find(x=>x.id===select.value);if(!w)return;
+    const spec=w.automationMode==="category"?preset(part.group,w.intent,w.tier):null;
+    const labels={prone:"падение ничком",stunned:"ошеломление",blinded:"ослепление и связанные помехи к атакам и Восприятию"};
+    const skipped=skippedWoundConditions(actor,spec).map(id=>labels[id]??id);
+    const immunity=skipped.length?'<p class="ddm-small"><strong>Не применяется (иммунитет):</strong> '+E(skipped.join(", "))+'.</p>':"";
+    summary.innerHTML='<p><strong>Сразу:</strong> '+E(w.immediate)+'</p><p><strong>До лечения:</strong> '+E(w.persistent)+'</p><p class="ddm-small">Лечение: '+rules().days[w.tier-1]+' дн. · Сл Медицины '+rules().medicine[w.tier-1]+'.</p>'+immunity;
+  }
   select.onchange=refresh;panel.querySelector("[data-reroll]").onclick=()=>{select.value=weighted(candidates)?.id??select.value;refresh();};refresh();
   const w=await dialog("CombatModuleDDM · подтвердить",panel,[{action:"apply",label:"Применить ранение",default:true,callback:()=>candidates.find(x=>x.id===select.value)},{action:"cancel",label:"Отмена",callback:()=>null}]);
   if(!w||typeof w!=="object")return null;
