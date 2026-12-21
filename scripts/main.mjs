@@ -1,7 +1,7 @@
-import {profileFor,creatureType,PROFILES,TYPE_NAMES,GROUPS,MATERIALS,visibleParts,weighted} from "./anatomy.mjs";
+import {profileFor,creatureType,PROFILES,TYPE_NAMES,GROUPS,MATERIALS,visibleParts,weighted,attackableParts,presentParts,isPresent,zoneStatus,canSetParent,setZoneState,anatomyFlag,clampPenalty,defaultPenalty,normalizeParts} from "./anatomy.mjs";
 import {DEFAULTS,TIERS,INTENTS,DAMAGE_TYPES,LIBRARY,libraryWith,eligible,score,propose,goalsFor,zoneIntents,assignmentIds} from "./rules.mjs";
 import {E,node,options,dialog,anatomySvg,attackPanel,groupedOptions} from "./ui.mjs";
-import {preset,makeRuntime,applyImmediate,skippedWoundConditions,registerAutomation,bindingsFor,classifyActivity} from "./automation.mjs";
+import {preset,makeRuntime,applyImmediate,skippedWoundConditions,registerAutomation,bindingsFor,classifyActivity,lossMovementChanges} from "./automation.mjs";
 import {attackForDamage,linkedAttack,originFromConfig,estimateDamage,hitFromRoll,rollType} from "./damage.mjs";
 const ID="combatmoduleddm";
 const stateByConfig=new WeakMap(), seen=new WeakSet(), busy=new Set();
@@ -49,13 +49,14 @@ function aimIsSpent(actor,key){return !!key&&actor?.getFlag(ID,"aimTurn")===key;
 
 Hooks.once("init",()=>{
   game.settings.register(ID,"rules",{scope:"world",config:false,type:Object,default:DEFAULTS});
+  game.settings.register(ID,"anatomyTemplates",{scope:"world",config:false,type:Object,default:{entries:[]}});
   game.settings.register(ID,"customWounds",{scope:"world",config:false,type:Object,default:{entries:[]}});
   game.settings.register(ID,"nativeDialog",{name:"CombatModuleDDM: окно прицельных атак",hint:"Показывать карту анатомии в штатном диалоге атаки при выборе одной цели.",scope:"client",config:true,type:Boolean,default:true});
 });
 Hooks.once("ready",()=>{
   if(game.system.id!=="dnd5e")return;
-  game.modules.get(ID).api={open:safe(openDashboard),editAnatomy:safe(editAnatomy),openWounds:safe(openWounds),editBindings:safe(editBindings),area:safe(areaDialog),score,profiles:PROFILES};
-  console.info(ID,"0.4.0 ready · dnd5e",game.system.version);
+  game.modules.get(ID).api={open:safe(openDashboard),editAnatomy:safe(editAnatomy),quickZone:safe(quickZone),openWounds:safe(openWounds),editBindings:safe(editBindings),area:safe(areaDialog),score,profiles:PROFILES};
+  console.info(ID,"0.5.0 ready · dnd5e",game.system.version);
 });
 Hooks.on("getSceneControlButtons",controls=>{
   if(game.system.id!=="dnd5e")return;
@@ -80,18 +81,27 @@ function configureAttack(config,dialogConfig,message){
   seen.add(config);
   const target=currentTarget();
   if(!target||!target.actor||config.rolls?.length!==1)return;
-  const profile=profileFor(target.actor), parts=visibleParts(profile,game.user.isGM).filter(p=>!p.immune);
-  if(!parts.length)return;
+  let profile=profileFor(target.actor), parts=attackableParts(profile);
+  if(!parts.length&&!game.user.isGM)return;
   const rule=rules(), state={partId:"",aim:false,intent:"any"};
   const attacker=config.subject.actor, turnKey=aimTurn(attacker);
   const Base=dialogConfig.applicationClass;
   if(typeof Base.prototype?.rebuild!=="function")return;
   const opts=dialogConfig.options??={};
   const originalBuild=opts.buildConfig;
+  function refreshProfile(){
+    profile=profileFor(target.actor);parts=attackableParts(profile);
+    if(state.partId&&!parts.some(p=>p.id===state.partId)){
+      state.partId="";state.intent="any";state.aim=false;
+      ui.notifications.warn("Зона больше недоступна. Выберите другую часть тела.");
+    }
+    return parts;
+  }
   opts.buildConfig=function(process,roll,formData,index){
     originalBuild?.call(this,process,roll,formData,index);
-    const part=parts.find(p=>p.id===state.partId);
+    const part=refreshProfile().find(p=>p.id===state.partId);
     if(!part||index!==0)return;
+    if(aimIsSpent(attacker,turnKey))state.aim=false;
     const modifier=-Number(part.penalty)+(state.aim?rule.aim:0);
     if(modifier!==0){roll.parts??=[];roll.parts.push(String(modifier));}
   };
@@ -99,16 +109,32 @@ function configureAttack(config,dialogConfig,message){
   dialogConfig.applicationClass=class DDMAttackDialog extends Base{
     async _onRender(context,options){
       await super._onRender(context,options);
+      this.ddmRefresh();
+    }
+    ddmRefresh(force=false){
       const form=this.form??this.element?.querySelector("form");
-      if(!form||form.querySelector(".ddm-attack"))return;
+      if(!form)return;
       try{
-        const panel=attackPanel({profile,target:{name:target.name,img:target.actor.img},aimBonus:rule.aim,state,aimSpent:aimIsSpent(attacker,turnKey),gm:game.user.isGM,library:library(),damageTypes:knownDamageTypes(config.subject),onChange:()=>this.rebuild()});
-        form.prepend(panel);
+        refreshProfile();
+        const tiers=woundTiers(target.actor),signature=JSON.stringify([profile,tiers]);
+        const existing=form.querySelector(".ddm-attack");
+        if(existing&&!force&&this.ddmSignature===signature)return false;
+        this.ddmSignature=signature;
+        const edit=safe(async id=>{if(!game.user.isGM)return;const changed=id?await quickZone(target.actor,id):await editAnatomy(target.actor);if(changed){this.ddmRefresh(true);this.rebuild();}});
+        const panel=attackPanel({profile,target:{name:target.name,img:target.actor.img},aimBonus:rule.aim,state,aimSpent:aimIsSpent(attacker,turnKey),gm:game.user.isGM,library:library(),damageTypes:knownDamageTypes(config.subject),tiers,onEdit:()=>edit(),onZone:id=>edit(id),onChange:()=>this.rebuild()});
+        if(existing)existing.replaceWith(panel);else form.prepend(panel);
         this.element?.classList.add("ddm-attack-window");
+        this.ddmHookIds??=["updateActor","updateToken","createActiveEffect","updateActiveEffect","deleteActiveEffect"].map(event=>[event,Hooks.on(event,()=>{const activeForm=this.form??this.element?.querySelector("form");if(!activeForm?.isConnected)return;if(this.ddmRefresh())this.rebuild();})]);
+        return true;
       }catch(err){console.error(ID,"Unable to render anatomy",err);}
     }
+    async _onClose(options){
+      for(const [event,id] of this.ddmHookIds??[])Hooks.off?.(event,id);
+      this.ddmHookIds=null;
+      await super._onClose?.(options);
+    }
   };
-  const context={state,parts,target,activity:config.subject,rule,attacker,turnKey};
+  const context={state,get parts(){return refreshProfile();},target,activity:config.subject,rule,attacker,turnKey};
   stateByConfig.set(config,context);
 }
 Hooks.on("dnd5e.preRollAttack",configureAttack);
@@ -184,6 +210,8 @@ function allowedChanges(actor,changes){
 }
 async function applyWound(actor,part,wound,sourceId=""){
   if(!checkedGM())return false;
+  const latest=profileFor(actor);part=presentParts(latest).find(p=>p.id===part.id);
+  if(!part||part.immune)return false;
   const old=partWound(actor,part.id), rule=rules(), tier=wound.tier;
   if(old?.getFlag(ID,"wound")?.tier>=tier)return false;
   const data={id:wound.id,name:wound.name,tier,partId:part.id,partName:part.name,immediate:wound.immediate,persistent:wound.persistent,next:wound.next??"",progress:0,days:rule.days[tier-1],medicine:rule.medicine[tier-1],stabilized:false,sourceId};
@@ -218,7 +246,7 @@ async function reviewDamage(message,attackMessage){
       const review={label:"Ранение уже применено"};
       await attackMessage.setFlag(ID,"review",review);await message.setFlag(ID,"review",review);return;
     }
-    const profile=profileFor(actor),part=profile.parts.find(p=>p.id===attack.partId);
+    const profile=profileFor(actor),part=presentParts(profile).find(p=>p.id===attack.partId);
     if(!part||part.immune)return;
     const estimate=estimateDamage(actor,message.rolls,attack.damageType);
     const hit=hitFromRoll(roll,attack.ac);
@@ -244,8 +272,8 @@ async function reviewAttack(message,attack){
     const actor=await getActor(attack.targetUuid), roll=message.rolls?.[0];
     if(actor&&wounds(actor).some(e=>e.getFlag(ID,"wound").sourceId===message.uuid)){await message.setFlag(ID,"review",{label:"Ранение уже применено"});return;}
     if(!actor||!roll){ui.notifications.warn("Цель или бросок больше не доступны.");return;}
-    const profile=profileFor(actor),part=profile.parts.find(p=>p.id===attack.partId);
-    if(!part){ui.notifications.warn("Выбранная часть тела больше не существует.");return;}
+    const profile=profileFor(actor),part=presentParts(profile).find(p=>p.id===attack.partId);
+    if(!part||part.immune){ui.notifications.warn("Выбранная часть тела больше не доступна для ранения.");return;}
     const hit=hitFromRoll(roll,attack.ac);
     const panel=node('<p><b>'+E(actor.name)+'</b> · '+E(part.name)+' · '+E(attack.sourceName)+'</p><div class="ddm-fields"><label>Итог атаки<input data-roll type="number" value="'+Number(roll.total)+'"></label><label>КД в момент броска<input data-ac type="number" value="'+Number(attack.ac)+'"></label><label>Фактически нанесённый урон<input data-damage type="number" min="0" value="" placeholder="После сопротивлений"></label><label>Тип урона<select data-type>'+options(DAMAGE_TYPES,attack.damageType)+'</select></label><label>Намерение<select data-intent>'+options({any:INTENTS.any,...goalsFor({library:library(),part,material:profile.material,types:[attack.damageType]})},attack.intent)+'</select></label><label>Макс. ОЗ<input data-hp type="number" min="1" value="'+hpOf(actor)+'"></label></div><label class="ddm-check"><input data-hit type="checkbox" '+(hit?"checked":"")+'> Попадание подтверждено мастером</label><label class="ddm-check"><input data-crit type="checkbox" '+(roll.isCritical?"checked":"")+'> Критическое попадание</label><p class="ddm-small">Урон применяется штатной системой. Это окно не уменьшает ОЗ повторно.</p>');
     bindGoalSelect(panel,()=>part,profile,attack.intent);
@@ -268,6 +296,8 @@ async function chooseWound(actor,profile,part,type,intent,result,sourceId="",con
   const chosen=proposal.chosen??weighted(candidates);
   const summaryHead=context.damage?'<div class="ddm-damage-summary"><b>'+E(context.targetName??actor.name)+'</b> · '+E(part.name)+'<br>Бросок урона: '+E(context.damage.raw)+' · '+(context.damage.method==="system"?'после сопротивлений: ':'предварительно: ')+E(context.damage.damage)+' · '+E(DAMAGE_TYPES[type]??type)+'<p class="ddm-small">'+(context.damage.method==="system"?'Штатный расчёт D&D 5e с обычным множителем.':'Нет штатного расчёта: взят бросок урона. Проверьте сопротивления вручную.')+' Урон к ОЗ повторно не применяется.</p></div>':'';
   const panel=node(summaryHead+'<div class="ddm-result"><span>Точность <b>'+result.precision+'</b></span><span>Урон <b>'+result.power+'</b></span><span>ОР <b>'+result.points+'</b></span></div><div class="ddm-wound-tier tier-'+proposal.tier+'">'+E(formatTier(proposal.tier))+' ранение · '+E(part.name)+'</div>'+(proposal.candidates.length?"":'<p class="ddm-small">Нет ранения выбранной категории. Подтвердите альтернативный эффект или отмените.</p>')+'<label>Результат библиотеки<select data-wound>'+candidates.map(w=>'<option value="'+E(w.id)+'" '+(w.id===chosen?.id?"selected":"")+'>'+E(w.name)+'</option>').join("")+'</select></label><div data-summary></div><button type="button" data-reroll><i class="fa-solid fa-dice"></i> Перебросить вариант</button>');
+  const mayLose=proposal.tier===3&&["arm","hand","paw","leg","foot","wing","tail","appendage","eyes","head","jaw","core"].includes(part.group);
+  if(mayLose)panel.append(node('<label class="ddm-check"><input type="checkbox" data-loss> Зона утрачена (удалить с карты до восстановления)</label>'));
   const select=panel.querySelector("[data-wound]"), summary=panel.querySelector("[data-summary]");
   function refresh(){
     const w=candidates.find(x=>x.id===select.value);if(!w)return;
@@ -282,6 +312,7 @@ async function chooseWound(actor,profile,part,type,intent,result,sourceId="",con
   if(!w||typeof w!=="object")return null;
   const applied=await applyWound(actor,part,w,sourceId);
   if(!applied)return "Ранение не изменилось";
+  if(panel.querySelector("[data-loss]")?.checked){const current=profileFor(actor);setZoneState(current,part.id,"missing");await saveAnatomy(actor,current);}
   return "Ранение применено";
 }
 async function openDashboard(){
@@ -330,36 +361,88 @@ async function previewProfiles(){
   select.onchange=render;render();
   await dialog("CombatModuleDDM · просмотр схем",panel,[{action:"close",label:"Закрыть",default:true}],{width:680});
 }
-async function editAnatomy(actor){
+function woundTiers(actor){return Object.fromEntries(wounds(actor).filter(e=>!e.disabled&&!e.isSuppressed).map(e=>{const w=e.getFlag(ID,"wound");return [w.partId,w.tier];}));}
+async function syncLoss(actor,profile){
+  const effects=[...(actor.effects??[])].filter(e=>e.getFlag(ID,"anatomyLoss"));
+  const changes=lossMovementChanges(profile);
+  if(!changes.length){for(const effect of effects)await effect.delete();return;}
+  const data={name:"CombatModuleDDM · утрата конечностей",img:"icons/svg/blood.svg",description:"",changes,disabled:false,flags:{[ID]:{anatomyLoss:true}}};
+  if(effects.length){await effects[0].update(data);for(const effect of effects.slice(1))await effect.delete();}
+  else await actor.createEmbeddedDocuments("ActiveEffect",[data]);
+}
+async function saveAnatomy(actor,profile){
+  if(!checkedGM())return false;
+  const old=actor.getFlag(ID,"anatomy");
+  await actor.setFlag(ID,"anatomy",anatomyFlag(profile));
+  try{await syncLoss(actor,profile);}catch(err){
+    // Avoid leaving a changed map with outdated movement effects.
+    if(old)await actor.setFlag(ID,"anatomy",old);else await actor.unsetFlag(ID,"anatomy");
+    throw err;
+  }
+  return true;
+}
+async function quickZone(actor,id){
+  if(!checkedGM())return false;
+  const profile=profileFor(actor),p=profile.parts.find(p=>p.id===id);
+  if(!p)return false;
+  const state=zoneStatus(profile,id);
+  const panel=node('<div class="ddm-quick-zone"><strong>'+E(p.name)+'</strong><small>Штраф −'+E(p.penalty)+' · '+E(ZONE_STATES[state]??state)+'</small>'+[
+    ["edit","pencil","Редактировать зону"],["wound","heart-pulse","Назначить ранение"],["blocked","shield","Запретить атаки"],["hidden","eye-slash","Скрыть от игроков"],["missing","scissors","Отсечь / утратить"],["normal","rotate-left","Восстановить / открыть"],["removed","trash","Удалить зону"]
+  ].map(([action,icon,label])=>'<button type="button" data-quick="'+action+'"><i class="fa-solid fa-'+icon+'"></i> '+label+'</button>').join("")+'</div>');
+  // The choice is made in a native modal, then persisted only by the GM.
+  let choice="";
+  const actions=[...panel.querySelectorAll("[data-quick]")];
+  for(const button of actions)button.onclick=()=>{choice=button.dataset.quick;actions.forEach(b=>b.classList.toggle("is-selected",b===button));};
+  const result=await dialog("CombatModuleDDM · зона",panel,[{action:"confirm",label:"Применить",default:true,callback:()=>choice},{action:"cancel",label:"Отмена",callback:()=>null}],{width:360});
+  if(!result)return false;
+  if(result==="edit")return editAnatomy(actor,id);
+  if(result==="wound"){await manualWound(actor,id);return true;}
+  const latest=profileFor(actor),part=latest.parts.find(p=>p.id===id);if(!part)return false;
+  if(result==="hidden")part.hidden=true;
+  else{setZoneState(latest,id,result);if(result==="normal")part.hidden=false;}
+  return saveAnatomy(actor,latest);
+}
+const ZONE_STATES={normal:"Доступна",hidden:"Скрыта",blocked:"Недоступна",missing:"Отсутствует",removed:"Удалена"};
+async function editAnatomy(actor,initialPart){
   if(!checkedGM())return;
   if(!actor){ui.notifications.warn("Выберите токен или одну цель.");return;}
   let profile=profileFor(actor), template=profile.id, parts=profile.parts;
-  const panel=node('<div class="ddm-editor-head"><img src="'+E(actor.img)+'"><div><b>'+E(actor.name)+'</b><span>Индивидуальная анатомия</span></div></div><div class="ddm-fields"><label>Шаблон<select data-template>'+options(TYPE_NAMES,template)+'</select></label><label>Материал<select data-material>'+options(MATERIALS,profile.material)+'</select></label></div><p class="ddm-small">Смена шаблона заменит список текущего редактора. Пользовательские зоны помечаются кругами; задайте их положение кликом на карте.</p><div class="ddm-edit-grid"><div data-map></div><div><label>Часть тела<select data-part-select></select></label><div data-detail></div><div class="ddm-inline"><button type="button" data-add><i class="fa-solid fa-plus"></i> Добавить</button><button type="button" data-remove><i class="fa-solid fa-trash"></i> Удалить</button></div></div></div>');
+  const initialFlag=JSON.stringify(actor.getFlag(ID,"anatomy")??null);
+  const templates=structuredClone(setting("anatomyTemplates")?.entries??[]);
+  const templateOptions=()=>options({...TYPE_NAMES,...Object.fromEntries(templates.map(t=>[t.key,t.name]))},template);
+  const panel=node('<div class="ddm-editor-head"><img src="'+E(actor.img)+'"><div><b>'+E(actor.name)+'</b><span>Индивидуальная анатомия</span></div></div><div class="ddm-fields"><label>Шаблон<select data-template>'+templateOptions()+'</select></label><label>Материал<select data-material>'+options(MATERIALS,profile.material)+'</select></label></div><p class="ddm-small">Смена шаблона заменит список текущего редактора. Выберите зону, затем кликните по свободному месту карты для перемещения. Удалённые и отсутствующие зоны показаны пунктиром только здесь.</p><div class="ddm-edit-grid"><div data-map></div><div><label>Часть тела<select data-part-select></select></label><div data-detail></div><div class="ddm-inline"><button type="button" data-add><i class="fa-solid fa-plus"></i> Добавить</button><button type="button" data-remove><i class="fa-solid fa-trash"></i> Удалить</button></div></div></div><div class="ddm-inline"><button type="button" data-save-template><i class="fa-solid fa-bookmark"></i> Сохранить как шаблон</button><button type="button" data-delete-template><i class="fa-solid fa-trash"></i> Удалить выбранный шаблон</button></div>');
   const sel=panel.querySelector("[data-part-select]"), detail=panel.querySelector("[data-detail]"), map=panel.querySelector("[data-map]"), mat=panel.querySelector("[data-material]");
-  let selected=parts[0]?.id??"";
+  let selected=parts.some(p=>p.id===initialPart)?initialPart:parts[0]?.id??"";
   function saveFields(){
     const p=parts.find(x=>x.id===selected);if(!p||!detail.querySelector("[data-name]"))return;
     p.name=detail.querySelector("[data-name]").value.trim()||p.name;
     p.group=detail.querySelector("[data-group]").value;
-    p.penalty=Math.min(20,Math.max(0,Number(detail.querySelector("[data-penalty]").value)||0));
+    p.penalty=clampPenalty(detail.querySelector("[data-penalty]").value,defaultPenalty(p));
+    const parent=detail.querySelector("[data-parent]").value;
+    if(canSetParent(parts,p.id,parent))p.parentId=parent;
+    p.state=detail.querySelector("[data-state]").value;
+    p.intents=[...detail.querySelectorAll("[data-effect-intent]")].filter(el=>el.checked).map(el=>el.value);
+    const size=Number(detail.querySelector("[data-size]").value);
+    if(p.shape)p.scale=Math.max(.3,Math.min(2,size/100));else p.radius=Math.max(5,Math.min(50,size));
     p.weight=Math.max(0,Number(detail.querySelector("[data-weight]").value)||0);
     p.hidden=detail.querySelector("[data-hidden]").checked;
     p.immune=detail.querySelector("[data-immune]").checked;
     p.inherit=detail.querySelector("[data-inherit]").checked;
-    p.wounds=[...detail.querySelector("[data-wounds]").selectedOptions].map(o=>o.value);
+    p.wounds=[...detail.querySelector("[data-wounds]").querySelectorAll("option")].filter(o=>o.selected).map(o=>o.value);
   }
   function redrawMap(){
-    map.innerHTML=anatomySvg({...profile,parts},true);
+    map.innerHTML=anatomySvg({...profile,parts},true,{editor:true,tiers:woundTiers(actor)});
     const svg=map.querySelector("svg");
     svg.querySelectorAll("[data-part]").forEach(g=>{g.classList.toggle("is-selected",g.dataset.part===selected);g.onclick=e=>{e.stopPropagation();saveFields();selected=g.dataset.part;render();};});
     svg.addEventListener("click",e=>{
-      const p=parts.find(x=>x.id===selected);if(!p||p.shape)return;
+      const p=parts.find(x=>x.id===selected);if(!p)return;
       saveFields();const point=svg.createSVGPoint();point.x=e.clientX;point.y=e.clientY;
-      const xy=point.matrixTransform(svg.getScreenCTM().inverse());p.x=Math.round(Math.max(12,Math.min(308,xy.x)));p.y=Math.round(Math.max(12,Math.min(288,xy.y)));redrawMap();
+      const xy=point.matrixTransform(svg.getScreenCTM().inverse());const x=Math.round(Math.max(12,Math.min(308,xy.x))),y=Math.round(Math.max(12,Math.min(288,xy.y)));
+      if(p.shape){p.dx=x-p.x;p.dy=y-p.y;}else{p.x=x;p.y=y;}redrawMap();
     });
   }
   function render(){
-    sel.innerHTML=groupedOptions(parts,selected);
+    sel.innerHTML=groupedOptions(parts.map(p=>({...p,name:p.name+(zoneStatus({...profile,parts},p.id)!=="normal"?" · "+ZONE_STATES[zoneStatus({...profile,parts},p.id)]:"")})),selected);
     const p=parts.find(x=>x.id===selected);
     if(!p){mat.onchange=null;detail.innerHTML="<p>Добавьте часть тела.</p>";redrawMap();return;}
     const custom=customWounds();
@@ -371,27 +454,64 @@ async function editAnatomy(actor){
     ));
     const assigned=assignmentIds(all,p);
     const defs=defsFor(p.group,mat.value,assigned);
-    detail.innerHTML='<label>Название<input data-name value="'+E(p.name)+'"></label><label>Категория<select data-group>'+options(GROUPS,p.group)+'</select></label><div class="ddm-small" data-zone-goals></div><div class="ddm-fields"><label>Штраф<input data-penalty type="number" min="0" max="20" value="'+E(p.penalty)+'"></label><label>Вес выпадения<input data-weight type="number" min="0" value="'+E(p.weight)+'"></label></div><label class="ddm-check"><input type="checkbox" data-hidden '+(p.hidden?"checked":"")+'> Скрыть от игроков</label><label class="ddm-check"><input type="checkbox" data-immune '+(p.immune?"checked":"")+'> Нельзя ранить</label><label class="ddm-check"><input type="checkbox" data-inherit '+(p.inherit!==false?"checked":"")+'> Наследовать стандартные ранения</label><label>Особые ранения (Ctrl + клик для нескольких)<select data-wounds multiple size="4">'+defs.map(w=>'<option value="'+E(w.id)+'" '+(assigned.includes(w.id)?"selected":"")+'>'+E(w.name)+" · "+formatTier(w.tier)+'</option>').join("")+'</select></label>';
+    detail.innerHTML='<label>Название<input data-name value="'+E(p.name)+'"></label><label>Категория<select data-group>'+options(GROUPS,p.group)+'</select></label><div class="ddm-small" data-zone-goals></div><div data-effect-intents></div><label>Родительская зона<select data-parent>'+options({"":"Без привязки",...Object.fromEntries(parts.filter(q=>q.id!==p.id&&canSetParent(parts,p.id,q.id)).map(q=>[q.id,q.name]))},p.parentId??"")+'</select></label><label>Состояние<select data-state>'+options({normal:"Доступна",blocked:"Недоступна",missing:"Отсутствует",removed:"Удалена"},p.state??"normal")+'</select></label><label>Размер зоны'+(p.shape?" (%)":" (радиус)")+'<input data-size type="number" min="'+(p.shape?30:5)+'" max="'+(p.shape?200:50)+'" value="'+E(p.shape?Math.round((p.scale??1)*100):p.radius??13)+'"></label><div class="ddm-fields"><label>Штраф<input data-penalty type="number" min="5" max="7" step="1" value="'+E(p.penalty)+'"></label><label>Вес выпадения<input data-weight type="number" min="0" value="'+E(p.weight)+'"></label></div><label class="ddm-check"><input type="checkbox" data-hidden '+(p.hidden?"checked":"")+'> Скрыть от игроков</label><label class="ddm-check"><input type="checkbox" data-immune '+(p.immune?"checked":"")+'> Нельзя ранить</label><label class="ddm-check"><input type="checkbox" data-inherit '+(p.inherit!==false?"checked":"")+'> Наследовать стандартные ранения</label><label>Особые ранения (Ctrl + клик для нескольких)<select data-wounds multiple size="4">'+defs.map(w=>'<option value="'+E(w.id)+'" '+(assigned.includes(w.id)?"selected":"")+'>'+E(w.name)+" · "+formatTier(w.tier)+'</option>').join("")+'</select></label>';
     const group=detail.querySelector("[data-group]"), goals=detail.querySelector("[data-zone-goals]");
-    function showGoals(){goals.textContent="Допустимые эффекты: "+zoneIntents({group:group.value}).map(k=>INTENTS[k]).join(" · ");}
+    function showGoals(){
+      goals.textContent="Допустимые эффекты";
+      const keys=zoneIntents({group:group.value}),enabled=group.value===p.group?zoneIntents(p):keys;
+      detail.querySelector("[data-effect-intents]").innerHTML=keys.map(k=>'<label class="ddm-check"><input type="checkbox" data-effect-intent value="'+E(k)+'" '+(enabled.includes(k)?"checked":"")+'> '+E(INTENTS[k])+'</label>').join("");
+    }
     function refreshAssignments(){
       const select=detail.querySelector("[data-wounds]");
-      const assigned=[...select.selectedOptions].map(o=>o.value);
+      const assigned=[...select.querySelectorAll("option")].filter(o=>o.selected).map(o=>o.value);
       select.innerHTML=defsFor(group.value,mat.value,assigned).map(w=>'<option value="'+E(w.id)+'" '+(assigned.includes(w.id)?"selected":"")+'>'+E(w.name)+" · "+formatTier(w.tier)+'</option>').join("");
       showGoals();
     }
-    group.onchange=refreshAssignments;mat.onchange=refreshAssignments;showGoals();
+    group.onchange=()=>{refreshAssignments();};
+    for(const key of ["state","hidden","immune","parent","size"])detail.querySelector("[data-"+key+"]").onchange=()=>{saveFields();render();};
+    mat.onchange=()=>{const saved=[...detail.querySelectorAll("[data-effect-intent]")].filter(el=>el.checked).map(el=>el.value);refreshAssignments();detail.querySelectorAll("[data-effect-intent]").forEach(el=>el.checked=saved.includes(el.value));};showGoals();
     redrawMap();
   }
   sel.onchange=()=>{saveFields();selected=sel.value;render();};
-  panel.querySelector("[data-template]").onchange=e=>{template=e.target.value;profile=JSON.parse(JSON.stringify(PROFILES[template]));parts=profile.parts;selected=parts[0]?.id??"";mat.value=profile.material;render();};
-  panel.querySelector("[data-add]").onclick=()=>{saveFields();selected=foundry.utils.randomID();parts.push({id:selected,name:"Новая зона",group:"core",penalty:4,weight:5,x:160,y:150,shape:"",hidden:false,inherit:true,wounds:[]});render();};
-  panel.querySelector("[data-remove]").onclick=()=>{saveFields();parts=parts.filter(p=>p.id!==selected);selected=parts[0]?.id??"";render();};
+  const templateSelect=panel.querySelector("[data-template]");
+  templateSelect.onchange=e=>{
+    const id=e.target.value,custom=templates.find(t=>t.key===id);
+    template=custom?.base??id;
+    profile=JSON.parse(JSON.stringify(PROFILES[template]??PROFILES.humanoid));
+    if(custom){profile.parts=normalizeParts(custom.parts);profile.material=custom.material;}
+    parts=profile.parts;selected=parts[0]?.id??"";mat.value=profile.material;render();
+  };
+  panel.querySelector("[data-save-template]").onclick=safe(async()=>{
+    saveFields();
+    const form=node('<label>Название шаблона<input data-name maxlength="80"></label>');
+    const name=await dialog("Сохранить шаблон анатомии",form,[{action:"save",label:"Сохранить",default:true,callback:()=>form.querySelector("[data-name]").value.trim()},{action:"cancel",label:"Отмена",callback:()=>null}],{width:380});
+    if(!name)return;
+    const key="custom-"+foundry.utils.randomID();
+    const available=parts.filter(p=>zoneStatus({...profile,parts},p.id)!=="removed").map(p=>({...p,state:p.state==="missing"?"normal":p.state}));
+    const stored={key,name,base:template,material:mat.value,parts:normalizeParts(available)};
+    const latest=setting("anatomyTemplates")?.entries??[];
+    await game.settings.set(ID,"anatomyTemplates",{entries:[...latest,stored]});
+    templates.splice(0,templates.length,...latest,stored);templateSelect.innerHTML=templateOptions();templateSelect.value=key;
+    ui.notifications.info("Шаблон сохранён: "+name);
+  });
+  panel.querySelector("[data-delete-template]").onclick=safe(async()=>{
+    const key=templateSelect.value,custom=templates.find(t=>t.key===key);if(!custom){ui.notifications.warn("Стандартные шаблоны нельзя удалить.");return;}
+    const confirm=await dialog("Удалить шаблон",node('<p>Удалить «'+E(custom.name)+'»? Уже сохранённая анатомия существ останется прежней.</p>'),[{action:"yes",label:"Удалить",callback:()=>true},{action:"cancel",label:"Отмена",default:true,callback:()=>false}],{width:380});
+    if(!confirm)return;
+    const latest=(setting("anatomyTemplates")?.entries??[]).filter(t=>t.key!==key);
+    await game.settings.set(ID,"anatomyTemplates",{entries:latest});templates.splice(0,templates.length,...latest);templateSelect.innerHTML=templateOptions();
+  });
+  panel.querySelector("[data-add]").onclick=()=>{saveFields();selected=foundry.utils.randomID();parts.push({id:selected,name:"Новая зона",group:"core",penalty:7,weight:5,x:160,y:150,shape:"",parentId:"",state:"normal",hidden:false,inherit:true,wounds:[]});render();};
+  panel.querySelector("[data-remove]").onclick=()=>{saveFields();const p=parts.find(p=>p.id===selected);if(p)p.state="removed";render();};
   render();
-  const result=await dialog("CombatModuleDDM · редактор анатомии",panel,[{action:"save",label:"Сохранить",default:true,callback:()=>{saveFields();return {template,material:mat.value,parts};}},{action:"reset",label:"Сброс",callback:()=>({reset:true})},{action:"cancel",label:"Отмена",callback:()=>null}],{width:800});
+  const result=await dialog("CombatModuleDDM · редактор анатомии",panel,[{action:"save",label:"Сохранить",default:true,callback:()=>{saveFields();return {schema:2,template,material:mat.value,parts};}},{action:"reset",label:"Сброс",callback:()=>({reset:true})},{action:"cancel",label:"Отмена",callback:()=>null}],{width:800});
   if(!result||typeof result!=="object")return;
-  if(result.reset){await actor.unsetFlag(ID,"anatomy");ui.notifications.info("Восстановлена стандартная анатомия.");return;}
-  await actor.setFlag(ID,"anatomy",result);ui.notifications.info("Анатомия сохранена: "+actor.name);
+  if(JSON.stringify(actor.getFlag(ID,"anatomy")??null)!==initialFlag){ui.notifications.warn("Анатомия уже изменилась. Откройте редактор повторно.");return false;}
+  if(result.reset){
+    await saveAnatomy(actor,structuredClone(PROFILES[creatureType(actor)]));await actor.unsetFlag(ID,"anatomy");ui.notifications.info("Восстановлена стандартная анатомия.");return true;
+  }
+  await saveAnatomy(actor,{id:result.template,material:result.material,parts:normalizeParts(result.parts)});
+  ui.notifications.info("Анатомия сохранена: "+actor.name);return true;
 }
 async function areaDialog(){
   if(!checkedGM()||!rules().areaEnabled)return;
@@ -407,7 +527,7 @@ async function areaDialog(){
     const s=score({damage:row.damage,maxHP:hpOf(actor),margin:result.dc-row.save,hit:true,area:true},rules());
     if(!s.tier)continue;
     const profile=profileFor(actor),all=library();
-    const part=weighted(profile.parts.filter(p=>!p.immune&&eligible({library:all,part:p,material:profile.material,type:result.type,tier:s.tier}).length));
+    const part=weighted(presentParts(profile).filter(p=>!p.immune&&eligible({library:all,part:p,material:profile.material,type:result.type,tier:s.tier}).length));
     if(!part)continue;
     const review=await chooseWound(actor,profile,part,result.type,"any",s);
     if(review)count++;
@@ -424,11 +544,11 @@ function bindGoalSelect(panel,getPart,profile,initial="any"){
   panel.querySelector("[data-part]")?.addEventListener("change",()=>refresh("any"));
   refresh(initial);
 }
-async function manualWound(actor){
+async function manualWound(actor,initialPart){
   if(!checkedGM())return;
-  const profile=profileFor(actor),parts=profile.parts.filter(p=>!p.immune);
+  const profile=profileFor(actor),parts=presentParts(profile).filter(p=>!p.immune);
   if(!parts.length)return;
-  const panel=node('<label>Часть тела<select data-part>'+groupedOptions(parts,parts[0].id)+'</select></label><label>Степень<select data-tier>'+options({1:"Лёгкое",2:"Среднее",3:"Тяжёлое"},1)+'</select></label><label>Тип урона<select data-type>'+options(DAMAGE_TYPES,"bludgeoning")+'</select></label><label>Намерение<select data-intent>'+options({any:INTENTS.any},"any")+'</select></label>');
+  const panel=node('<label>Часть тела<select data-part>'+groupedOptions(parts,initialPart??parts[0].id)+'</select></label><label>Степень<select data-tier>'+options({1:"Лёгкое",2:"Среднее",3:"Тяжёлое"},1)+'</select></label><label>Тип урона<select data-type>'+options(DAMAGE_TYPES,"bludgeoning")+'</select></label><label>Намерение<select data-intent>'+options({any:INTENTS.any},"any")+'</select></label>');
   bindGoalSelect(panel,()=>parts.find(p=>p.id===panel.querySelector("[data-part]").value),profile);
   const val=await dialog("CombatModuleDDM · ручное ранение",panel,[{action:"apply",label:"Выбрать ранение",default:true,callback:()=>({part:panel.querySelector("[data-part]").value,tier:Number(panel.querySelector("[data-tier]").value),type:panel.querySelector("[data-type]").value,intent:panel.querySelector("[data-intent]").value})},{action:"cancel",label:"Отмена",callback:()=>null}],{width:420});
   if(!val||typeof val!=="object")return;

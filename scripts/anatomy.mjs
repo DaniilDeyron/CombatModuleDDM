@@ -138,7 +138,28 @@ const elemental = [
 ];
 const core = P("core","Ядро","core",6,5,"M160 105 L177 123 160 141 143 123Z",160,123);
 const clone = v => JSON.parse(JSON.stringify(v));
-const make = (id,material,parts,accent) => ({id,name:TYPE_NAMES[id]??id,material,parts:clone(parts),accent});
+export const DEFAULT_PENALTIES={head:6,eyes:7,body:5,arm:5,hand:7,paw:7,leg:5,knee:6,foot:7,wing:5,tail:5,core:7,jaw:7,spine:7,appendage:5};
+export function defaultPenalty(p){
+  if(p.id==="neck"||p.id==="stinger")return 7;
+  if(/(?:shoulder|elbow)/.test(p.id))return 6;
+  return DEFAULT_PENALTIES[p.group]??5;
+}
+export const clampPenalty=(value,fallback=5)=>Number.isFinite(Number(value))&&value!==null&&value!==""?Math.max(5,Math.min(7,Math.round(Number(value)))):fallback;
+function inferredParent(p,parts){
+  const id=p.id,side=id.match(/^(left|right)-/)?.[1];
+  const choices=id==="eyes"||id==="jaw"?["head"]:id==="stinger"?["tail"]:side&&p.group==="hand"?[side+"-arm"]:side&&p.group==="paw"?[side+"-front"]:side&&p.group==="knee"?[side+"-leg",side+"-hind"]:side&&p.group==="foot"?[side+"-knee",side+"-leg",side+"-hind"]:[];
+  return choices.find(id=>parts.some(p=>p.id===id))??"";
+}
+export function normalizeParts(parts,{legacy=false,base=[]}={}){
+  return clone(parts).map(p=>{
+    const previous=base.find(x=>x.id===p.id);
+    // Existing custom values in the new range are retained unless they were an old template default.
+    const penalty=legacy&&previous&&p.penalty===previous.legacyPenalty?defaultPenalty(p):clampPenalty(p.penalty,defaultPenalty(p));
+    const parentId=Object.hasOwn(p,"parentId")?p.parentId:inferredParent(p,parts);
+    return {...p,penalty,parentId:parts.some(q=>q.id===parentId&&q.id!==p.id)?parentId:"",state:["missing","blocked","removed"].includes(p.state)?p.state:"normal"};
+  });
+}
+const make = (id,material,parts,accent) => ({id,name:TYPE_NAMES[id]??id,material,parts:normalizeParts(parts.map(p=>({...p,legacyPenalty:p.penalty,penalty:defaultPenalty(p)}))),accent});
 export const PROFILES = {
   humanoid:make("humanoid","organic",humanoid,"#a7b9c8"),
   giant:make("giant","organic",humanoid.map(p=>({...p,shape:p.id==="body"?"M105 85 Q160 70 215 85 L192 165 Q160 180 128 165Z":p.shape})),"#b49d83"),
@@ -166,7 +187,7 @@ export function profileFor(actor) {
   const custom = actor?.getFlag?.("combatmoduleddm","anatomy");
   const base = PROFILES[custom?.template]??PROFILES[creatureType(actor)];
   if (!custom) return clone(base);
-  return {...clone(base),material:MATERIALS[custom.material]?custom.material:base.material,parts:Array.isArray(custom.parts)?clone(custom.parts):clone(base.parts)};
+  return {...clone(base),material:MATERIALS[custom.material]?custom.material:base.material,parts:Array.isArray(custom.parts)?normalizeParts(custom.parts,{legacy:custom.schema!==2,base:base.parts}):clone(base.parts)};
 }
 export const SECTION_NAMES={head:"Голова и органы чувств",body:"Корпус",upper:"Верхние / передние конечности",lower:"Нижние / задние конечности",wing:"Крылья",tail:"Хвост",special:"Особые зоны"};
 export function sectionFor(part){
@@ -181,9 +202,52 @@ export function sectionFor(part){
 export function groupedParts(parts){
   return Object.entries(SECTION_NAMES).map(([id,name])=>({id,name,parts:parts.filter(p=>sectionFor(p)===id)})).filter(g=>g.parts.length);
 }
-export function visibleParts(profile, gm=false) {
-  return profile.parts.filter(p=>gm||!p.hidden);
+/** Resolved state follows the parent chain; restoring a parent does not heal
+ * a child that was independently lost. Defensive cycle handling fails closed. */
+export function zoneStatus(profile,id){
+  const byId=new Map(profile.parts.map(p=>[p.id,p]));
+  const seen=new Set();let hidden=false,blocked=false;
+  for(let p=byId.get(id);p;p=byId.get(p.parentId)){
+    if(seen.has(p.id))return "blocked";
+    seen.add(p.id);
+    if(p.state==="removed"||p.state==="missing")return p.state;
+    hidden ||= !!p.hidden;
+    blocked ||= p.state==="blocked";
+  }
+  return hidden?"hidden":blocked?"blocked":"normal";
 }
+export function canSetParent(parts,id,parentId){
+  if(!parentId)return true;
+  const byId=new Map(parts.map(p=>[p.id,p]));
+  const seen=new Set([id]);
+  for(let key=parentId;key;key=byId.get(key)?.parentId){
+    if(seen.has(key)||!byId.has(key))return false;
+    seen.add(key);
+  }
+  return true;
+}
+export function visibleParts(profile,gm=false,{editor=false}={}){
+  return profile.parts.filter(p=>{
+    const status=zoneStatus(profile,p.id);
+    return editor||status!=="removed"&&status!=="missing"&&(gm||status!=="hidden");
+  });
+}
+export function attackableParts(profile){
+  return profile.parts.filter(p=>zoneStatus(profile,p.id)==="normal"&&!p.immune);
+}
+export function presentParts(profile){
+  return profile.parts.filter(p=>!["missing","removed"].includes(zoneStatus(profile,p.id)));
+}
+export function isPresent(profile,id){return presentParts(profile).some(p=>p.id===id);}
+export function setZoneState(profile,id,state){
+  if(!["normal","missing","blocked","removed"].includes(state))throw new Error("Недопустимое состояние зоны.");
+  const part=profile.parts.find(p=>p.id===id);
+  if(!part)throw new Error("Зона не найдена.");
+  part.state=state;
+  return profile;
+}
+export function anatomyFlag(profile){return {schema:2,template:profile.id,material:profile.material,parts:clone(profile.parts)};}
+
 export function weighted(items, rng=Math.random) {
   const list=items.filter(i=>Number(i.weight)>0), sum=list.reduce((a,i)=>a+Number(i.weight),0);
   if (!sum) return null;

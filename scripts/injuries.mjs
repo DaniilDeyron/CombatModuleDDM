@@ -6,7 +6,7 @@ export const ZONE_INTENTS=Object.freeze({
   leg:["mobility","bleed"], knee:["mobility"], foot:["mobility"],
   wing:["mobility"], tail:["suppress","mobility"], core:["suppress"], appendage:["suppress","weaken"]
 });
-export const zoneIntents=part=>ZONE_INTENTS[part?.group]??[];
+export const zoneIntents=part=>(ZONE_INTENTS[part?.group]??[]).filter(intent=>!Array.isArray(part?.intents)||part.intents.includes(intent));
 export const LIBRARY=[];
 const impact=["bludgeoning","force","thunder"];
 const cut=["slashing","piercing"];

@@ -88,3 +88,13 @@
 .ddm-tactic[hidden],.ddm-tactic [hidden]{display:none!important}
 .ddm-fixed-intent{padding:4px 7px;font-size:12px;color:var(--ddm-muted);border-left:2px solid var(--ddm-accent)}
 .ddm-map-tip{min-height:2.8em}
+.ddm .ddm-target .ddm-edit-anatomy{flex:0 0 32px;width:32px;min-width:32px;padding:0;margin:0}
+.ddm-zone.status-missing,.ddm-zone.status-removed{opacity:.28;stroke-dasharray:4 3}
+.ddm-zone.status-blocked,.ddm-zone.status-hidden,.ddm-zone.is-disabled{opacity:.42}
+.ddm-zone.wound-tier-1>path:not(.ddm-engrave),.ddm-zone.wound-tier-1>circle{stroke:#d4bb63;fill:#75663a}
+.ddm-zone.wound-tier-2>path:not(.ddm-engrave),.ddm-zone.wound-tier-2>circle{stroke:#e39858;fill:#8b512f}
+.ddm-zone.wound-tier-3>path:not(.ddm-engrave),.ddm-zone.wound-tier-3>circle{stroke:#df7d75;fill:#843d39}
+.ddm-quick-zone{display:grid;gap:5px}
+.ddm-quick-zone button{text-align:left;justify-content:flex-start}
+.ddm-quick-zone button.is-selected{outline:2px solid var(--ddm-accent)}
+.ddm-edit-grid [data-effect-intents]{display:grid;grid-template-columns:1fr;gap:2px}

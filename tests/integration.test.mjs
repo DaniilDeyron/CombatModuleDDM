@@ -44,12 +44,12 @@ test("native attack config integration: zones, aim, normal, native bonus, metada
   assert.equal(document.querySelector("[data-fixed]").textContent,"Ограничить подвижность");
   assert.ok(document.querySelector("[data-intent-label]").hidden);
   document.querySelector('button[data-part="left-wing"]').click();
-  assert.deepEqual(app.parts,["7","-3"]);
+  assert.deepEqual(app.parts,["7","-5"]);
   const aim=document.querySelector("[data-aim]");aim.checked=true;aim.dispatchEvent(new window.Event("change",{bubbles:true}));
-  assert.deepEqual(app.parts,["7","-1"]);
+  assert.deepEqual(app.parts,["7","-3"]);
   hooks.get("dnd5e.postAttackRollConfiguration")([{}],cfg,dlg,msg);
   assert.equal(msg.data.flags.combatmoduleddm.attack.partId,"left-wing");
-  assert.equal(msg.data.flags.combatmoduleddm.attack.modifier,-1);
+  assert.equal(msg.data.flags.combatmoduleddm.attack.modifier,-3);
   assert.equal(msg.data.flags.combatmoduleddm.attack.intent,"mobility");
   assert.equal(msg.data.flags.combatmoduleddm.attack.ac,16);
   document.querySelector("[data-normal]").click();
@@ -100,4 +100,36 @@ test("damage auto-calculates and GM confirms exactly one named effect without ch
   await hooks.get("createChatMessage")(damage,{},"player");
   assert.equal(actor.effects.length,1);
   assert.equal(notices.length,0);
+});
+
+test("GM editor persists a lost arm, restores it and prevents player editing",async()=>{
+  const {profileFor,zoneStatus}=await import("../scripts/anatomy.mjs");
+  const store={};
+  const pc={name:"Орк",img:"",system:{details:{type:{value:"humanoid"}}},effects:[],
+    getFlag:(ns,k)=>store[k],setFlag:async(ns,k,v)=>{store[k]=structuredClone(v);},unsetFlag:async(ns,k)=>{delete store[k];},
+    createEmbeddedDocuments:async()=>{throw Error("arm loss must not modify movement");}};
+  const mod={};game.modules={get:()=>mod};
+  hooks.get("ready")();
+  game.user.isGM=true;
+  let opened=0;
+  foundry.applications.api.DialogV2.wait=async info=>{
+    opened++;
+    const panel=info.content;
+    assert.equal(panel.querySelector("[data-name]").value,"Правая рука");
+    panel.querySelector("[data-state]").value="missing";
+    return info.buttons.find(b=>b.action==="save").callback();
+  };
+  await mod.api.editAnatomy(pc,"right-arm");
+  assert.equal(zoneStatus(profileFor(pc),"right-hand"),"missing");
+  assert.equal(opened,1);
+  foundry.applications.api.DialogV2.wait=async info=>{
+    info.content.querySelector('[data-quick="normal"]').click();
+    return info.buttons.find(b=>b.action==="confirm").callback();
+  };
+  await mod.api.quickZone(pc,"right-arm");
+  assert.equal(zoneStatus(profileFor(pc),"right-hand"),"normal");
+  game.user.isGM=false;
+  await mod.api.editAnatomy(pc,"right-arm");
+  assert.equal(opened,1);
+  game.user.isGM=true;
 });

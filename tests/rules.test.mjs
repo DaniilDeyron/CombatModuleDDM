@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {PROFILES,TYPE_NAMES,profileFor,weighted,groupedParts} from "../scripts/anatomy.mjs";
+import {PROFILES,TYPE_NAMES,profileFor,weighted,groupedParts,anatomyFlag,attackableParts,visibleParts,presentParts,zoneStatus,setZoneState,canSetParent} from "../scripts/anatomy.mjs";
 import {DEFAULTS,LIBRARY,score,eligible,propose,upgradeTier,libraryWith,goalsFor,ZONE_INTENTS,DAMAGE_TYPES,assignmentIds} from "../scripts/rules.mjs";
+
+import {lossRecords,lossMovementChanges,blockedBy} from "../scripts/automation.mjs";
 
 test("all 14 creature types have distinct profiles and valid zones",()=>{
   assert.equal(Object.keys(PROFILES).length,14);
@@ -110,4 +112,75 @@ test("legacy explicitly assigned standard wounds migrate only to allowed categor
   const knee={id:"k",group:"knee",inherit:false,wounds:["organic-slashing-knee-2","bleed-slashing-knee-2"]};
   assert.deepEqual(assignmentIds(LIBRARY,knee),["knee-cut-2"]);
   assert.deepEqual(eligible({library:LIBRARY,part:knee,material:"organic",type:"slashing",tier:2}).map(w=>w.id),["knee-cut-2"]);
+});
+
+const fresh=(type="humanoid")=>structuredClone(PROFILES[type]);
+const actor=(type="humanoid",flag)=>({system:{details:{type:{value:type}}},getFlag:()=>flag});
+test("all default penalties are 5–7 and the legacy defaults migrate",()=>{
+  for(const p of Object.values(PROFILES))for(const z of p.parts)assert.ok([5,6,7].includes(z.penalty));
+  const p=fresh();
+  assert.equal(p.parts.find(z=>z.id==="body").penalty,5);
+  assert.equal(p.parts.find(z=>z.id==="head").penalty,6);
+  assert.equal(p.parts.find(z=>z.id==="eyes").penalty,7);
+  const old=actor("humanoid",{template:"humanoid",parts:p.parts.map(z=>({...z,penalty:z.legacyPenalty,parentId:undefined}))});
+  const restored=profileFor(old);
+  assert.equal(restored.parts.find(z=>z.id==="head").penalty,6);
+  assert.equal(restored.parts.find(z=>z.id==="right-hand").penalty,7);
+  assert.equal(restored.parts.find(z=>z.id==="right-hand").parentId,"right-arm");
+});
+test("missing parent hides dependent zones without mutating the template or other creatures",()=>{
+  const p=fresh();
+  setZoneState(p,"right-arm","missing");
+  assert.equal(zoneStatus(p,"right-hand"),"missing");
+  for(const list of [visibleParts(p),visibleParts(p,true),attackableParts(p),presentParts(p)]){
+    assert.ok(!list.some(z=>["right-arm","right-hand"].includes(z.id)));
+    assert.ok(list.some(z=>z.id==="left-arm"));
+  }
+  assert.ok(visibleParts(p,true,{editor:true}).some(z=>z.id==="right-hand"));
+  const saved=profileFor(actor("humanoid",anatomyFlag(p)));
+  assert.equal(zoneStatus(saved,"right-hand"),"missing");
+  assert.equal(zoneStatus(profileFor(actor()),"right-hand"),"normal");
+  setZoneState(saved,"right-hand","missing");
+  setZoneState(saved,"right-arm","normal");
+  assert.equal(zoneStatus(saved,"right-hand"),"missing");
+  setZoneState(saved,"right-hand","normal");
+  assert.equal(zoneStatus(saved,"right-hand"),"normal");
+});
+test("block, hide, delete and cyclic parent checks",()=>{
+  const p=fresh("dragon");
+  setZoneState(p,"right-hind","blocked");
+  assert.equal(zoneStatus(p,"right-hind-paw"),"blocked");
+  assert.ok(visibleParts(p).some(z=>z.id==="right-hind-paw"));
+  assert.ok(!attackableParts(p).some(z=>z.id==="right-hind-paw"));
+  p.parts.find(z=>z.id==="right-hind").hidden=true;
+  assert.ok(!visibleParts(p).some(z=>z.id==="right-hind-paw"));
+  assert.ok(visibleParts(p,true).some(z=>z.id==="right-hind-paw"));
+  setZoneState(p,"right-hind","removed");
+  assert.ok(!presentParts(p).some(z=>z.id==="right-hind-paw"));
+  assert.equal(canSetParent(p.parts,"right-hind","right-hind-paw"),false);
+  assert.equal(canSetParent(p.parts,"right-hind","unknown"),false);
+  assert.equal(canSetParent(p.parts,"right-hind",""),true);
+});
+test("restrict wound categories without enabling impossible injuries",()=>{
+  const p=fresh().parts.find(z=>z.id==="right-arm");
+  p.intents=["bleed","vision"];
+  assert.deepEqual(Object.keys(goalsFor({part:p,material:"organic",types:["slashing"]})),["bleed"]);
+  assert.ok(eligible({library:LIBRARY,part:p,material:"organic",type:"slashing",tier:3}).every(w=>w.intent==="bleed"));
+  p.intents=[];
+  assert.deepEqual(goalsFor({part:p,material:"organic"}),{});
+});
+test("loss has permanent movement penalties and blocks explicit activities until restored",()=>{
+  const p=fresh();
+  setZoneState(p,"right-leg","missing");
+  setZoneState(p,"right-arm","missing");
+  assert.deepEqual(lossMovementChanges(p),[{key:"system.attributes.movement.walk",mode:1,value:"0.5",priority:50}]);
+  const a={ids:["right-hand"],groups:["hand"],explicit:true,attack:true};
+  assert.ok(blockedBy(lossRecords(p),{profile:p,activity:a}));
+  assert.equal(blockedBy(lossRecords(p),{profile:p,activity:{...a,ids:["left-hand"]}}),null);
+  setZoneState(p,"right-leg","normal");
+  setZoneState(p,"right-arm","normal");
+  assert.deepEqual(lossMovementChanges(p),[]);
+  assert.equal(blockedBy(lossRecords(p),{profile:p,activity:a}),null);
+  const d=fresh("dragon");setZoneState(d,"left-wing","missing");
+  assert.deepEqual(lossMovementChanges(d),[{key:"system.attributes.movement.fly",mode:5,value:"0",priority:50}]);
 });

@@ -3,6 +3,7 @@
  * No chat messages or text parsing of wound descriptions. Activity links are
  * explicit when the system cannot identify anatomy from an item's metadata.
  */
+import {zoneStatus} from "./anatomy.mjs";
 const ID="combatmoduleddm";
 const arr=value=>Array.from(value??[]);
 const flag=e=>e?.getFlag?.(ID,"wound");
@@ -189,6 +190,13 @@ export function classifyActivity(activity,actor,profile){
 }
 export function matchesZone(data,a,profile){
   if(a.ids.includes(data.partId))return true;
+  if(data.loss){
+    // Never assume a generic claw/kick uses the missing side if another
+    // compatible limb is intact. Explicit activity links remain exact.
+    if(a.explicit||a.ids.length)return false;
+    const group=data.group, related=profile?.parts?.filter(p=>p.group===group)??[];
+    return a.groups.includes(group)&&related.length>0&&related.every(p=>zoneStatus(profile,p.id)==="missing"||zoneStatus(profile,p.id)==="removed");
+  }
   const part=profile?.parts?.find(p=>p.id===data.partId);
   const group=data.group??part?.group;
   // Linked wrists and arms on the same side are affected by the same task.
@@ -247,7 +255,34 @@ export function blockedBy(records,context,resolve,env=clock()){
   }
   return null;
 }
-const recordsOf=actor=>activeWounds(actor).map(e=>({id:e.id,data:flag(e)}));
+export function lossRecords(profile){
+  return (profile?.parts??[]).filter(p=>zoneStatus(profile,p.id)==="missing").map(p=>({
+    id:"loss:"+p.id,data:{loss:true,partId:p.id,partName:p.name,group:p.group,name:"Утрата: "+p.name,
+      automation:{rolls:[],blocks:[{kind:"activity",scope:"zone",when:"persistent"}],immediate:[]}}
+  }));
+}
+export function lossMovementChanges(profile){
+  const parts=profile.parts.filter(p=>zoneStatus(profile,p.id)!=="removed");
+  const missing=p=>zoneStatus(profile,p.id)==="missing";
+  const wings=parts.filter(p=>p.group==="wing");
+  const changes=[];
+  if(wings.some(missing))changes.push({key:"system.attributes.movement.fly",mode:5,value:"0",priority:50});
+  const supports=parts.filter(p=>p.group==="leg"||p.group==="arm"&&parts.some(q=>q.parentId===p.id&&q.group==="paw"));
+  const impaired=supports.filter(p=>missing(p)||parts.some(q=>missing(q)&&["knee","foot","paw"].includes(q.group)&&ancestorOf(profile,p.id,q.id)));
+  if(impaired.length){
+    const factor=(supports.length-impaired.length)/supports.length;
+    changes.push({key:"system.attributes.movement.walk",mode:factor===0?5:1,value:String(factor),priority:50});
+  }
+  return changes;
+}
+function ancestorOf(profile,ancestor,id){
+  const seen=new Set();
+  for(let p=profile.parts.find(q=>q.id===id);p?.parentId&&!seen.has(p.id);p=profile.parts.find(q=>q.id===p.parentId)){
+    if(p.parentId===ancestor)return true;seen.add(p.id);
+  }
+  return false;
+}
+const recordsOf=(actor,profile)=>[...activeWounds(actor).map(e=>({id:e.id,data:flag(e)})),...lossRecords(profile)];
 
 /** Apply once at confirmation, never on merely opening a dialog. */
 export async function applyImmediate(actor,effect,profile,{notify=()=>{}}={}){
@@ -338,7 +373,7 @@ export function registerAutomation({profileFor,resolve,primaryGM,enabled=()=>tru
   Hooks.on("dnd5e.preRollD20Test",(config)=>{
     if(!enabled()||configs.has(config))return;
     configs.add(config);
-    const ctx=contextOf(config,profileFor), records=recordsOf(ctx.actor);
+    const ctx=contextOf(config,profileFor), records=recordsOf(ctx.actor,ctx.profile);
     if(!records.length)return;
     if(ctx.kind==="attack"){
       const blocked=blockedBy(records,ctx,resolve);
@@ -383,7 +418,7 @@ export function registerAutomation({profileFor,resolve,primaryGM,enabled=()=>tru
   Hooks.on("dnd5e.preUseActivity",(activity)=>{
     if(!enabled())return;
     const actor=activity.actor,profile=profileFor(actor);
-    const record=blockedBy(recordsOf(actor),{actor,profile,activity:classifyActivity(activity,actor,profile)},resolve);
+    const record=blockedBy(recordsOf(actor,profile),{actor,profile,activity:classifyActivity(activity,actor,profile)},resolve);
     if(record){notifyBlock(record);return false;}
   });
   const done=(rolls,data)=>safeAsync(()=>consumeRolls(rolls,actorOf(data?.subject)));
